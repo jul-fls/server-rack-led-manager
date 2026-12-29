@@ -3,6 +3,7 @@ const { config, ledConfig, sideOffsets, getSideOffsetCalib, CANONICAL_H, RACK_UN
 
 // local->global with reverse & absolute start (or fallback offset)
 function toGlobalIndex(side, localIndex) {
+  if (!config.common[side] || !Number.isInteger(localIndex) || localIndex < 0 || localIndex >= ledConfig[side]) throw new Error(`Invalid LED index on ${side}`);
   const { reverse, start } = config.common[side];
   const base = (typeof start === 'number') ? start : sideOffsets[side];
   const effectiveLocal = reverse ? (ledConfig[side] - 1 - localIndex) : localIndex;
@@ -13,6 +14,7 @@ function toGlobalIndex(side, localIndex) {
 function buildPatch(pairs) {
   const arr = [];
   for (const { side, index, color } of pairs) {
+    if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Invalid color: use #RRGGBB');
     const globalIndex = toGlobalIndex(side, index);
     arr.push(globalIndex, color.replace(/^#/, ''));
   }
@@ -26,7 +28,7 @@ function vToLocalLinear(side, v) {
   if (!Number.isInteger(v) || v < 0 || v >= CANONICAL_H) {
     throw new Error(`Vertical index ${v} out of range 0..${CANONICAL_H-1}`);
   }
-  return (v / (CANONICAL_H - 1)) * (len - 1);
+  return (v / Math.max(1, CANONICAL_H - 1)) * (len - 1);
 }
 
 // final v->local (int) with side integer offset + clamp

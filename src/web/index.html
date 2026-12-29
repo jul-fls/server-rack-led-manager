@@ -1,93 +1,19 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Server Rack Led Manager</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    svg { filter: drop-shadow(0 0 0 rgba(0,0,0,0)); }
-    input[type=number]::-webkit-outer-spin-button,
-    input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-    input[type=number] { -moz-appearance: textfield; }
-    canvas { image-rendering: pixelated; }
-  </style>
-</head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
-  <div class="max-w-7xl mx-auto p-4 space-y-6">
-    <!-- Header -->
-    <header class="flex items-center justify-between">
-      <h1 class="text-2xl md:text-3xl font-semibold tracking-tight">WLED Server Rack</h1>
-      <div class="flex items-center gap-2">
-        <button id="refreshBtn" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm">Refresh</button>
-        <span id="statusBadge" class="text-xs text-slate-400">loading…</span>
-      </div>
-    </header>
-
-    <!-- Top Controls -->
-    <section class="grid md:grid-cols-3 gap-4">
-      <div class="bg-slate-900 rounded-2xl p-4 shadow">
-        <h2 class="font-medium mb-3">Global</h2>
-        <div class="flex flex-wrap gap-2">
-          <button id="btnReset" class="px-3 py-2 rounded-xl bg-white text-slate-900 hover:opacity-90 text-sm">Reset (White)</button>
-          <button id="btnClear" class="px-3 py-2 rounded-xl bg-black border border-slate-600 hover:bg-slate-900 text-sm">Clear (Black)</button>
-          <button id="btnScan" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm">Scan U 42→1</button>
-        </div>
-        <p class="text-xs text-slate-400 mt-2">Scan blinks each U 3× random color to check alignment.</p>
-      </div>
-
-      <div class="bg-slate-900 rounded-2xl p-4 shadow">
-        <h2 class="font-medium mb-3">Quick U</h2>
-        <form id="uForm" class="grid grid-cols-2 gap-2 items-end">
-          <label class="col-span-1">
-            <span class="text-xs text-slate-400">U Number</span>
-            <input id="uNumber" type="text" min="1" step="1" class="w-full mt-1 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 focus:outline-none" placeholder="e.g. 20">
-          </label>
-          <label class="col-span-1">
-            <span class="text-xs text-slate-400">Color</span>
-            <input id="uColor" type="color" class="w-full mt-1 h-[42px] rounded-xl bg-slate-800 border border-slate-700" value="#00FFAA">
-          </label>
-          <button id="uSet" type="button" class="col-span-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm">Light U</button>
-          <button id="uBlink" type="button" class="col-span-1 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-sm">Blink U</button>
-        </form>
-        <p class="text-xs text-slate-400 mt-2">Uses both sides unless equipment restricts to one side.</p>
-      </div>
-
-      <div class="bg-slate-900 rounded-2xl p-4 shadow">
-        <h2 class="font-medium mb-3">Side Test</h2>
-        <div class="flex flex-wrap gap-2">
-          <button data-side="left" class="sideTest px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-sm">Test Left</button>
-          <button data-side="right" class="sideTest px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-sm">Test Right</button>
-          <button data-side="top" class="sideTest px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-sm">Test Top</button>
-          <button data-side="bottom" class="sideTest px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-sm">Test Bottom</button>
-        </div>
-        <p class="text-xs text-slate-400 mt-2">Blue=start, Red=end, Green=middle. Checks direction per side.</p>
-      </div>
-    </section>
-
-    <!-- Rack Visual + Equipment -->
-    <section class="grid lg:grid-cols-3 gap-6">
-      <!-- Rack Visual -->
-      <div class="lg:col-span-2 bg-slate-900 rounded-2xl p-4 shadow">
-        <h2 class="font-medium mb-4">Rack</h2>
-        <div id="rackCanvas" class="relative w-full mx-auto border border-slate-800 rounded-2xl p-3"></div>
-        <div class="mt-3 text-xs text-slate-400" id="rackHint"></div>
-      </div>
-
-      <!-- Equipment List -->
-      <div class="bg-slate-900 rounded-2xl p-4 shadow">
-        <h2 class="font-medium mb-4">Equipments</h2>
-        <div id="equipList" class="space-y-3"></div>
-      </div>
-    </section>
-
-    <!-- Console -->
-    <section class="bg-slate-900 rounded-2xl p-4 shadow">
-      <h2 class="font-medium mb-3">Log</h2>
-      <pre id="log" class="bg-slate-950 rounded-xl p-3 text-xs overflow-auto max-h-64"></pre>
-    </section>
-  </div>
-
-  <script src="./script.js"></script>
-</body>
-</html>
+<html lang="fr">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101619"><title>Racklight · WLED</title><link rel="icon" type="image/svg+xml" href="./favicon.svg"><link rel="stylesheet" href="./style.css"></head>
+<body>
+<header><a class="brand" href="./"><span class="brand-icon">▥</span> racklight<span class="tag">WLED CONTROL</span></a><div class="connection"><span id="dot" class="dot"></span><span id="connection">Connexion…</span><button id="refresh" class="icon" aria-label="Actualiser">↻</button></div></header>
+<main>
+<div class="intro"><div><div class="eyebrow">VOTRE INFRASTRUCTURE, EN LUMIÈRE</div><h1>Une baie. Toutes les nuances.</h1><p>Repérez un serveur, créez une ambiance, gardez la main.</p></div><div class="live-label"><span id="previewDot" class="dot offline"></span><span id="previewLabel">APERÇU EN ATTENTE</span></div></div>
+<div class="workspace">
+<section class="panel rack-panel"><div class="panel-head"><h2>La baie <span id="rackSize" class="pill"></span></h2><span id="pixelCount" class="muted"></span></div><div id="rack" aria-label="Sélection des unités de la baie"></div><p class="footnote">Cliquez sur une unité pour la sélectionner. Maj + clic pour une plage.</p><div class="legend"><span><i class="dot"></i> Pixels WLED réels</span><span>U1 en bas de la baie</span></div></section>
+<aside>
+<section class="panel"><div class="panel-head"><h2>Éclairage</h2><button id="power" aria-pressed="false">Allumer</button></div><label class="range-label" for="brightness">Luminosité <output id="brightnessValue">—</output></label><input id="brightness" type="range" min="1" max="255" value="128"><div class="button-row"><button data-global="reset">Blanc de travail</button><button data-global="clear">Effacer la baie</button></div></section>
+<section class="panel accent"><div class="eyebrow">ÉCLAIRAGE CIBLÉ</div><h2>Faites ressortir l’essentiel.</h2><label for="units">Unité ou plage</label><input id="units" placeholder="Ex. 12 ou 12-16" value="20" inputmode="text"><div class="color-row"><input id="color" type="color" value="#00ddaa" aria-label="Couleur d’éclairage"><span id="hex">#00DDAA</span><span class="muted">Votre signature</span></div><div class="swatches" id="swatches"></div><div class="button-row"><button id="apply" class="primary">Éclairer la sélection ↗</button><button id="blink">Repérer</button></div><details><summary>Personnaliser le repérage</summary><div class="button-row"><label>Répétitions<input id="times" type="number" min="1" max="20" value="3"></label><label>Intervalle (ms)<input id="interval" type="number" min="100" max="5000" step="50" value="350"></label></div></details></section>
+<section class="panel ha"><div class="panel-head"><h2><span class="ha-icon">⌂</span> Home Assistant</h2><span class="pill">COHABITATION</span></div><p>Les commandes de Home Assistant et WLED restent visibles ici. Après un éclairage ciblé, libérez les segments pour retrouver vos effets.</p><button id="release" class="wide">Rendre la main à Home Assistant ↗</button><div class="preset-row"><label for="preset">Preset WLED</label><input id="preset" type="number" min="1" max="250" placeholder="N°"><button id="presetApply">Activer</button></div><p class="footnote">Utilisez les mêmes presets dans WLED et Home Assistant.</p></section>
+<section class="panel"><div class="panel-head"><h2>Équipements</h2><span id="equipmentCount" class="pill"></span></div><input id="search" type="search" placeholder="Rechercher un équipement…" aria-label="Rechercher un équipement"><div id="equipments"></div></section>
+<section class="panel"><details><summary>Calibration & diagnostic</summary><p class="muted">Début bleu · milieu vert · fin rouge. Ces commandes modifient le ruban.</p><div class="button-row wrap"><button data-side="left">Gauche</button><button data-side="top">Haut</button><button data-side="right">Droite</button><button data-side="bottom">Bas</button><button id="scan">Balayer les unités</button></div><pre id="mapping"></pre></details><button id="stop" class="wide danger">■ Arrêter les animations</button></section>
+</aside></div>
+<footer><span>RACKLIGHT / LOCAL FIRST</span><span id="sync">En attente de WLED</span></footer><details class="activity"><summary>Journal d’activité</summary><pre id="log"></pre></details>
+</main><div id="toast" role="status" aria-live="polite"></div><script src="./script.js"></script>
+</body></html>

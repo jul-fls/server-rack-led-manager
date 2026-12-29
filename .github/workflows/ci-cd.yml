@@ -1,0 +1,152 @@
+name: Test, publish & deploy
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize production releases so a slower build cannot overwrite a newer image.
+concurrency:
+  group: release-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Validate Compose
+        run: docker compose config --quiet
+      - name: Test Docker build
+        run: docker build --target test .
+      - name: Build and smoke-test runtime image
+        run: |
+          docker build --build-arg VCS_REF="$GITHUB_SHA" -t racklight:ci .
+          docker run -d --name racklight-smoke -p 127.0.0.1:3000:3000 racklight:ci
+          trap 'docker logs racklight-smoke; docker rm -f racklight-smoke' EXIT
+          for i in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health; then
+              curl --fail --silent http://127.0.0.1:3000/web/ > /dev/null
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image coordinates
+        id: image
+        shell: bash
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=raw,value=${{ steps.image.outputs.tag }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+            type=ref,event=tag
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          target: runtime
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VCS_REF=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: publish
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger Portainer stack webhook
+        env:
+          PORTAINER_WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_URL }}
+          IMAGE_TAG: ${{ needs.publish.outputs.tag }}
+        shell: bash
+        run: |
+          if [ -z "$PORTAINER_WEBHOOK_URL" ]; then
+            echo 'Missing production secret PORTAINER_WEBHOOK_URL' >&2
+            exit 1
+          fi
+          # No verbose curl output: the webhook URL is a credential.
+          # Portainer substitutes the IMAGE_TAG stack variable with this immutable tag.
+          python3 - <<'PY'
+          import os, sys, urllib.parse, urllib.request, urllib.error
+          url = urllib.parse.urlsplit(os.environ['PORTAINER_WEBHOOK_URL'])
+          if url.scheme not in ('http', 'https') or not url.netloc:
+              sys.exit('PORTAINER_WEBHOOK_URL must be an HTTP(S) URL')
+          params = dict(urllib.parse.parse_qsl(url.query))
+          params.update(IMAGE_TAG=os.environ['IMAGE_TAG'], pullimage='true')
+          target = urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(params)))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          try:
+              with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(target, data=b'', method='POST'), timeout=60) as response:
+                  if not 200 <= response.status < 300:
+                      sys.exit('Portainer returned an unsuccessful status')
+          except urllib.error.HTTPError as error:
+              sys.exit(f'Portainer HTTP status: {error.code}')
+          except Exception:
+              sys.exit('Portainer webhook failed (connection, TLS or timeout)')
+          print('Portainer accepted the deployment request.')
+          PY
+      - name: Verify production revision (optional)
+        env:
+          HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
+          REVISION: ${{ github.sha }}
+        shell: bash
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo 'Webhook accepted. Set PRODUCTION_HEALTH_URL to verify the running revision.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.request
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen(os.environ['HEALTH_URL'], timeout=5) as response:
+                      result = json.load(response)
+                  if result.get('status') == 'ok' and result.get('revision') == os.environ['REVISION']:
+                      print('Production revision verified.')
+                      sys.exit(0)
+              except Exception:
+                  pass
+              time.sleep(5)
+          sys.exit('Production revision was not confirmed within the timeout')
+          PY

@@ -1,0 +1,32 @@
+# Ajouter sous rest_command: dans configuration.yaml (ou utiliser un package HA).
+# Remplacer l'hôte par l'IP / le nom du serveur Racklight accessible depuis HA.
+rest_command:
+  racklight_equipment:
+    url: "http://192.168.30.10:3000/api/equipment/{{ equipment_id | urlencode }}"
+    method: POST
+    content_type: application/json
+    payload: "{{ {'color': color | default('#00ddaa')} | to_json }}"
+  racklight_identify:
+    url: "http://192.168.30.10:3000/api/equipment/{{ equipment_id | urlencode }}/blink"
+    method: POST
+    content_type: application/json
+    payload: "{{ {'color': color | default('#ffb86b'), 'times': 3, 'interval': 350} | to_json }}"
+  racklight_release:
+    url: "http://192.168.30.10:3000/api/wled/release"
+    method: POST
+    content_type: application/json
+    payload: '{}'
+
+# Exemple d'action dans une automatisation HA :
+# - action: rest_command.racklight_identify
+#   data:
+#     equipment_id: equip2
+#     color: '#ffb86b'
+#
+# Avant de lancer un effet via l'entité WLED native :
+# - action: rest_command.racklight_release
+# - action: light.turn_on
+#   target:
+#     entity_id: light.votre_wled
+#   data:
+#     effect: "Breathe"

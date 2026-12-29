@@ -1,0 +1,33 @@
+name: racklight
+services:
+  racklight:
+    image: ghcr.io/jul-fls/server-rack-led-manager:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      WLED_API_URL: ${WLED_API_URL:-http://192.168.30.19/json/state}
+      LED_CONFIG_PATH: /app/led_strip_config.json
+    volumes:
+      - type: bind
+        source: ${LED_CONFIG_FILE:-/opt/racklight/led_strip_config.json}
+        target: /app/led_strip_config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -3,19 +3,23 @@ const fs = require('fs');
 const path = require('path');
 
 const CONFIG_PATH = process.env.LED_CONFIG_PATH || path.resolve('./led_strip_config.json');
-const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8').replace(/^\uFEFF/, ''));
 
 const SIDES = ['left', 'top', 'right', 'bottom'];
 
-// minimal validation + defaults
+// Validate physical layout before serving commands.
+let nextStart = 0;
 SIDES.forEach(side => {
-  if (!config.common?.[side]?.length) {
+  if (!Number.isInteger(config.common?.[side]?.length) || config.common[side].length < 1) {
     throw new Error(`Missing common.${side}.length in ${CONFIG_PATH}`);
   }
-  if (config.common[side].start === undefined) config.common[side].start = 0;
+  if (config.common[side].start === undefined) config.common[side].start = nextStart;
+  if (!Number.isInteger(config.common[side].start) || config.common[side].start < 0) throw new Error(`Invalid start for ${side}`);
+  nextStart = config.common[side].start + config.common[side].length;
   if (config.common[side].reverse === undefined) config.common[side].reverse = false;
+  if (typeof config.common[side].reverse !== 'boolean') throw new Error(`Invalid reverse for ${side}`);
   if (!config.common[side].calibration) config.common[side].calibration = { offset: 0 };
-  if (typeof config.common[side].calibration.offset !== 'number') {
+  if (!Number.isInteger(config.common[side].calibration.offset)) {
     config.common[side].calibration.offset = 0;
   }
 });

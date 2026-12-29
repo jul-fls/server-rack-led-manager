@@ -1,0 +1,12 @@
+{
+  "common": {
+    "left": { "length": 113, "start": 0, "reverse": false },
+    "top": { "length": 31, "start": 114, "reverse": false },
+    "right": { "length": 113, "start": 145, "reverse": true, "calibration": { "offset": -1 } },
+    "bottom": { "length": 30, "start": 262, "reverse": true },
+    "rack_units_count": 42,
+    "rack_unit_size": 3,
+    "wled": { "ip": "127.0.0.1" }
+  },
+  "equipments": [{ "id": "equip6", "name": "Test router", "rack_units": [35, 36], "side": "left" }]
+}

@@ -8,7 +8,7 @@ const { normalizeSides } = require('../utils');
 
 router.get('/status', (req, res) => {
   res.json({
-    wled_ip: config.common.wled.ip,
+    wled_ip: config.common.wled?.ip,
     config: ledConfig,
     reverse: {
       left: config.common.left.reverse,
@@ -37,7 +37,10 @@ router.get('/status', (req, res) => {
       rack_units: e.rack_units,
       sides: normalizeSides(e.side)
     })),
-    states: ledStates
+    states: ledStates,
+    statesSource: 'last-successful-local-command',
+    // Real WLED / HA state is exposed by GET /api/wled.
+    liveStateEndpoint: '/api/wled'
   });
 });
 

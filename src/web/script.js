@@ -1,613 +1,167 @@
-// ---------- API helpers ----------
-const api = {
-  status: () => fetch('/api/status').then(r => r.json()),
-  reset: () => postJSON('/api/reset', {}),
-  clear: () => postJSON('/api/clear', {}),
-  scan: (opts = {}) => postJSON('/api/test/scan-u', opts),
-  sideTest: (side) => postJSON('/api/test/side/' + side, {}),
-  setU: (unum, color) => postJSON('/api/rack-unit-u/' + unum, { color }),
-  blinkU: (unum, color, times = 3, interval = 250) => postJSON('/api/rack-unit-u/' + unum + '/blink', { color, times, interval }),
-  setURange: (range, color) => postJSON('/api/rack-unit-u/range/' + range, { color }),
-  blinkURange: (range, color, times = 3, interval = 250) => postJSON('/api/rack-unit-u/range/' + range + '/blink', { color, times, interval }),
-  equipSet: (id, color) => postJSON('/api/equipment/' + id, { color }),
-  equipBlink: (id, color, times = 3, interval = 250) =>
-    postJSON('/api/equipment/' + id + '/blink', { color, times, interval }),
-};
-function postJSON(url, body) {
-  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
-    .then(r => r.json());
+'use strict';
+const $ = id => document.getElementById(id);
+let config, device, pixels, socket, selected = 20, reconnect, toastTimer, lastFrameAt = 0;
+let preferences = {};
+try { preferences = JSON.parse(localStorage.getItem('racklight') || '{}'); } catch {}
+for (const id of ['color', 'times', 'interval']) if (preferences[id]) $(id).value = preferences[id];
+function remember() {
+  try { localStorage.setItem('racklight', JSON.stringify(Object.fromEntries(['color', 'times', 'interval'].map(id => [id, $(id).value])))); } catch {}
 }
-
-// ---- Live WLED feed (direct) ----
-let WLED_WS = null;
-let WLED_PIXELS = null; // Uint8Array of last frame (RGB…)
-let WLED_COUNT  = 0;    // number of LEDs
-const WLED_STRIDE = 3;  // RGB
-
-// ---- Mapping for monitor ----
-let GLOBAL_MAP = null;  // { left:{start,len,reverse}, top:..., right:..., bottom:... }
-
-// ---- UI refs ----
-const $log = document.getElementById('log');
-const $statusBadge = document.getElementById('statusBadge');
-const $rack = document.getElementById('rackCanvas');
-const $rackHint = document.getElementById('rackHint');
-const $equipList = document.getElementById('equipList');
-
-let STATUS = null;
-
-// ---------- Logging ----------
-function logLine(...args) {
-  const line = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ');
-  $log.textContent = (new Date().toLocaleTimeString()) + ' | ' + line + '\n' + $log.textContent;
+function notify(message, error = false) {
+  $('toast').textContent = message; $('toast').className = error ? 'error' : ''; $('toast').style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').style.display = 'none', 5000);
+  $('log').textContent = `${new Date().toLocaleTimeString()} · ${message}\n` + $('log').textContent.slice(0, 10000);
 }
-
-// ---------- UI actions ----------
-document.getElementById('refreshBtn').addEventListener('click', refresh);
-document.getElementById('btnReset').addEventListener('click', async () => {
-  logLine('reset');
-  const res = await api.reset(); logLine('→', res.message || JSON.stringify(res));
-  refresh();
-});
-document.getElementById('btnClear').addEventListener('click', async () => {
-  logLine('clear');
-  const res = await api.clear(); logLine('→', res.message || JSON.stringify(res));
-  refresh();
-});
-document.getElementById('btnScan').addEventListener('click', async () => {
-  logLine('scan U 42→1 start');
-  const res = await api.scan(); logLine('→', res.message || JSON.stringify(res));
-});
-document.querySelectorAll('.sideTest').forEach(btn => {
-  btn.addEventListener('click', async () => {
-    const side = btn.getAttribute('data-side');
-    logLine('side test', side);
-    const res = await api.sideTest(side); logLine('→', res.message || JSON.stringify(res));
-    refresh();
+async function request(path, body) {
+  const response = await fetch('/api' + path, { ...(body !== undefined ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Erreur HTTP ${response.status}`);
+  return result;
+}
+async function run(button, path, body = {}) {
+  button.disabled = true;
+  try { const result = await request(path, body); notify(result.message); await sync(); }
+  catch (e) { notify(e.message, true); }
+  finally { button.disabled = false; }
+}
+function online(ok, text) { $('dot').className = ok ? 'dot' : 'dot offline'; $('connection').textContent = text; }
+function setDevice(data) {
+  const ledCount = data.info?.leds?.count || device?.ledCount;
+  device = { ...(data.state || data), ledCount };
+  if ('job' in data) $('stop').textContent = data.job ? '■ Arrêter l’animation en cours' : '■ Arrêter les animations';
+  if (typeof device.on !== 'boolean') return;
+  online(true, data.info?.name || 'WLED connecté');
+  $('power').textContent = device.on ? 'Éteindre' : 'Allumer'; $('power').setAttribute('aria-pressed', String(device.on));
+  if (document.activeElement !== $('brightness')) $('brightness').value = device.bri;
+  $('brightnessValue').value = `${Math.round(device.bri / 255 * 100)} %`;
+  $('sync').textContent = `Synchronisé à ${new Date().toLocaleTimeString()}`;
+  // Without a live pixel frame, do not pretend segment colors represent individual LEDs.
+}
+async function sync() {
+  try { setDevice(await request('/wled')); }
+  catch (e) { online(false, 'WLED indisponible'); pixels = null; paint(); }
+}
+function normalizeUnits(eq) { const zero = eq.rack_units.includes(0); return eq.rack_units.map(u => u + (zero ? 1 : 0)); }
+function select(u, shift) {
+  const a = shift ? Math.min(selected, u) : u, b = shift ? Math.max(selected, u) : u;
+  $('units').value = a === b ? String(a) : `${a}-${b}`;
+  if (!shift) selected = u;
+  highlight();
+}
+function highlight() {
+  const match = $('units').value.match(/^(\d+)(?:-(\d+))?$/);
+  document.querySelectorAll('.rack-row').forEach(row => {
+    const u = Number(row.dataset.u), a = Number(match?.[1]), b = Number(match?.[2] || a);
+    const active = !!match && u >= Math.min(a, b) && u <= Math.max(a, b);
+    row.classList.toggle('selected', active); row.setAttribute('aria-pressed', String(active));
   });
-});
-document.getElementById('uSet').addEventListener('click', async () => {
-  const uValue = document.getElementById('uNumber').value.trim();
-  const color = document.getElementById('uColor').value || '#00FFAA';
-  const rangeMatch = uValue.match(/^(\d+)-(\d+)$/);
-  if (rangeMatch) {
-    // use new API method
-    const res = await api.setURange(rangeMatch[0], color);
-    logLine('→', res.message || JSON.stringify(res));
-    refresh();
-    return;
-  }
-  const u = parseInt(uValue, 10);
-  // if (!Number.isInteger(u)) return alert('Enter a U number');
-  logLine('U set', u, color);
-  const res = await api.setU(u, color); logLine('→', res.message || JSON.stringify(res));
-  refresh();
-});
-document.getElementById('uBlink').addEventListener('click', async () => {
-  const uValue = document.getElementById('uNumber').value.trim();
-  const color = document.getElementById('uColor').value || '#FFBF00';
-  const rangeMatch = uValue.match(/^(\d+)-(\d+)$/);
-  console.log('uBlink', { uValue, rangeMatch });
-  if (rangeMatch) {
-    // use new API method
-    const res = await api.blinkURange(rangeMatch[0], color, 3, 250);
-    logLine('→', res.message || JSON.stringify(res));
-    refresh();
-    return;
-  }
-  const u = parseInt(uValue, 10);
-  // if (!Number.isInteger(u)) return alert('Enter a U number');
-  logLine('U blink', u, color);
-  const res = await api.blinkU(u, color, 3, 250); logLine('→', res.message || JSON.stringify(res));
-});
-
-// ---------- Data + render ----------
-async function refresh() {
-  try {
-    $statusBadge.textContent = 'loading…';
-    STATUS = await api.status();
-    $statusBadge.textContent = 'ok';
-
-    renderRack(STATUS);       // builds SVG + embedded LED canvases
-    renderEquipments(STATUS); // right-side cards
-    buildGlobalMap(STATUS);   // compute side starts/length/reverse used by live painter
-
-    // initial draw (placeholder until a live frame arrives)
-    drawMonitor();
-
-    // (re)connect live after we know the WLED IP (if provided by backend)
-    startWledLive();
-
-    logLine('status', { rackUnitsCount: STATUS.rackUnitsCount, rackUnitSize: STATUS.rackUnitSize });
-  } catch (e) {
-    $statusBadge.textContent = 'error';
-    logLine('status error', e);
-  }
 }
-
-// ---------- Compute mapping for live monitor ----------
-function buildGlobalMap(state) {
-  const lengths = {
-    left:   57,
-    top:    15,
-    right:  56,
-    bottom: 14
-  };
-  const starts  = {
-    left:   1-state.calibrationOffset.left,
-    top:    58-state.calibrationOffset.top,
-    right:  73-state.calibrationOffset.right,
-    bottom: 132-state.calibrationOffset.bottom
-  };
-  const reverse = {
-    left:   true,
-    top:    false,
-    right:  false,
-    bottom: true
-  };
-
-  GLOBAL_MAP = {
-    left:   { start: starts.left,   len: lengths.left,   reverse: reverse.left   },
-    top:    { start: starts.top,    len: lengths.top,    reverse: reverse.top    },
-    right:  { start: starts.right,  len: lengths.right,  reverse: reverse.right  },
-    bottom: { start: starts.bottom, len: lengths.bottom, reverse: reverse.bottom }
-  };
-}
-
-// ---------- Rack drawing (SVG) with LED canvases around it ----------
-function renderRack(state) {
-  const U = state.rackUnitsCount || 42;
-  const eqs = state.equipments || [];
-
-  // Geometry constants
-  const rowH = 24;
-  const padding = 20;
-  const railW = 18;
-  const gutter = 28;
-  const colW = 170;
-  const width = padding + railW + gutter + colW + gutter + colW + gutter + railW + padding;
-  const height = U * rowH + padding * 2;
-
-  const leftColX = padding + railW + gutter;
-  const rightColX = leftColX + colW + gutter;
-  const spanX = leftColX;
-  const spanW = (rightColX + colW) - leftColX;
-
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  svg.setAttribute('class', 'w-full block');
-
-  // Background & rails
-  svg.appendChild(rect(0, 0, width, height, 18, '#0A0F1C'));
-  const railFill = '#0F172A';
-  svg.appendChild(rect(padding, padding, railW, U * rowH, 10, railFill));
-  svg.appendChild(rect(width - padding - railW, padding, railW, U * rowH, 10, railFill));
-
-  // U grid + labels (both rails)
-  for (let i = 0; i <= U; i++) {
-    const y = padding + i * rowH;
-    const line = document.createElementNS(svgNS, 'line');
-    line.setAttribute('x1', padding);
-    line.setAttribute('x2', width - padding);
-    line.setAttribute('y1', y);
-    line.setAttribute('y2', y);
-    line.setAttribute('stroke', i % 2 ? '#0B1220' : '#0D1526');
-    line.setAttribute('stroke-width', '1');
-    svg.appendChild(line);
-
-    if (i < U) {
-      const unum = U - i;
-      svg.appendChild(text(padding + railW / 2, y + rowH - 6, 'U' + unum, { fill: '#64748B', size: 10, anchor: 'middle' }));
-      svg.appendChild(text(width - padding - railW / 2, y + rowH - 6, 'U' + unum, { fill: '#64748B', size: 10, anchor: 'middle' }));
+function el(tag, className, text) { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; }
+function led(side, index) { const node = el('span', 'led'); node.dataset.side = side; node.dataset.index = index; return node; }
+function renderRack() {
+  const rack = $('rack'); rack.replaceChildren();
+  function horizontal(side) { const bar = el('div', `horizontal-leds ${side}`); for (let i = 0; i < config.config[side]; i++) bar.append(led(side, i)); return bar; }
+  rack.append(horizontal('top'));
+  for (let u = config.rackUnitsCount; u >= 1; u--) {
+    const row = el('div', 'rack-row'); row.dataset.u = u; row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-label', `Sélectionner U${u}`);
+    const local = side => Math.max(0, Math.min(config.config[side] - 1, Math.round(((u - 1) * config.rackUnitSize + (config.rackUnitSize - 1) / 2) / Math.max(1, config.verticalHeight - 1) * (config.config[side] - 1)) + config.calibrationOffset[side]));
+    row.append(el('span', 'unit-label', `U${u}`), led('left', local('left')));
+    const slot = el('div', 'rack-slot');
+    const equipment = config.equipments.filter(eq => normalizeUnits(eq).includes(u));
+    const fullWidth = equipment.some(eq => eq.sides.length === 2);
+    function equipmentBlock(eq) { const block = el('span', 'equipment-slot', eq.name || eq.id); block.title = `${eq.name || eq.id} · ${eq.sides.join(' / ')}`; return block; }
+    if (fullWidth) for (const eq of equipment) slot.append(equipmentBlock(eq));
+    else for (const side of ['left', 'right']) {
+      const half = el('span', 'half-slot');
+      const sideEquipment = equipment.filter(eq => eq.sides.includes(side));
+      if (!sideEquipment.length) half.append(el('span', 'empty-slot'));
+      for (const eq of sideEquipment) half.append(equipmentBlock(eq));
+      slot.append(half);
     }
+    row.append(slot, led('right', local('right')), el('span', 'unit-label', String(u)));
+    row.addEventListener('click', e => select(u, e.shiftKey));
+    row.addEventListener('keydown', e => { if (['Enter', ' '].includes(e.key)) { e.preventDefault(); select(u, e.shiftKey); } });
+    rack.append(row);
   }
-
-  // Equipment blocks
-  (eqs || []).forEach(eq => {
-    const sides = (eq.sides && eq.sides.length) ? eq.sides : ['left', 'right'];
-    const units = normalizeUArray(eq.rack_units, U);
-    if (!units.length) return;
-
-    const minU = Math.min(...units);
-    const maxU = Math.max(...units);
-    const topRowIndex = (U - maxU);
-    const rows = (maxU - minU + 1);
-    const y = padding + topRowIndex * rowH + 3;
-    const h = Math.max(rows * rowH - 6, 18);
-    const fill = softColor(eq.id);
-    const label = eq.name || eq.id;
-
-    if (sides.length === 2) {
-      svg.appendChild(block(spanX, y, spanW, h, fill, label));
-    } else if (sides[0] === 'left') {
-      svg.appendChild(block(leftColX, y, colW, h, fill, label));
-    } else if (sides[0] === 'right') {
-      svg.appendChild(block(rightColX, y, colW, h, fill, label));
+  rack.append(horizontal('bottom')); highlight();
+  $('rackSize').textContent = `${config.rackUnitsCount}U`;
+  $('pixelCount').textContent = `${Object.values(config.config).reduce((a,b) => a+b,0)} LEDs`;
+  $('mapping').textContent = Object.keys(config.config).map(s => `${s}: ${config.config[s]} LEDs · départ ${config.sideStart[s]} · inversé ${config.reverse[s]} · décalage U ${config.calibrationOffset[s]}`).join('\n');
+}
+function renderEquipment() {
+  const query = $('search').value.toLocaleLowerCase(); $('equipments').replaceChildren();
+  const list = config.equipments.filter(eq => `${eq.name} ${eq.id}`.toLocaleLowerCase().includes(query));
+  $('equipmentCount').textContent = config.equipments.length;
+  for (const eq of list) {
+    const card = el('div', 'equipment-card'), content = el('div');
+    content.append(el('strong', '', eq.name || eq.id), el('small', '', `U ${normalizeUnits(eq).join(', ')} · ${eq.sides.map(s => s === 'left' ? 'gauche' : 'droite').join(' + ')}`));
+    card.append(content);
+    for (const [label, suffix] of [['Éclairer', ''], ['Repérer', '/blink']]) { const button = el('button', '', label); button.addEventListener('click', () => run(button, `/equipment/${encodeURIComponent(eq.id)}${suffix}`, options())); card.append(button); }
+    $('equipments').append(card);
+  }
+  if (!list.length) $('equipments').append(el('p', 'muted', 'Aucun équipement trouvé.'));
+}
+function options() { remember(); return { color: $('color').value, times: Number($('times').value), interval: Number($('interval').value) }; }
+function target(button, blink) {
+  const units = $('units').value.trim();
+  if (!/^\d+(?:-\d+)?$/.test(units)) return notify('Saisissez une unité ou une plage : 12 ou 12-16.', true);
+  const [a,b = a] = units.split('-').map(Number);
+  if (Math.min(a,b) < 1 || Math.max(a,b) > config.rackUnitsCount) return notify(`Choisissez des unités entre 1 et ${config.rackUnitsCount}.`, true);
+  run(button, `/rack-unit-u/${units.includes('-') ? 'range/' : ''}${units}${blink ? '/blink' : ''}`, options());
+}
+function paint() {
+  $('previewDot').className = pixels ? 'dot' : 'dot offline';
+  $('previewLabel').textContent = pixels ? 'APERÇU EN DIRECT' : 'APERÇU EN ATTENTE';
+  document.querySelectorAll('.led').forEach(node => {
+    let color = '#273135';
+    if (pixels && config) {
+      const side = node.dataset.side, len = config.config[side], local = Number(node.dataset.index);
+      const index = config.sideStart[side] + (config.reverse[side] ? len - 1 - local : local);
+      const frameCount = pixels.length / 3;
+      const physicalCount = device?.ledCount || frameCount;
+      const sampling = Math.max(1, Math.ceil(physicalCount / frameCount));
+      const offset = Math.floor(index / sampling) * 3;
+      if (offset >= 0 && offset + 2 < pixels.length) color = `rgb(${pixels[offset]},${pixels[offset+1]},${pixels[offset+2]})`;
     }
+    node.style.backgroundColor = color; node.style.setProperty('--glow', pixels ? color : 'transparent');
   });
-
-  // Place SVG
-  $rack.innerHTML = '';
-  $rack.appendChild(svg);
-
-  // ----- Add the four LED canvases around the rack (positioned using SVG units -> CSS px) -----
-  const monitorLayer = document.createElement('div');
-  monitorLayer.className = 'pointer-events-none absolute inset-0';
-  $rack.appendChild(monitorLayer);
-
-  // geometry in SVG units
-  const vBarW = 12;
-  const hBarH = 10;
-  const innerTop = padding;
-  const innerBottom = padding + U * rowH;
-  const innerLeftRail = padding;                          // left rail x (SVG units)
-  const innerRightRail = width - padding - railW;         // right rail x (SVG units)
-  const leftGutterX = innerLeftRail + railW;              // start of left gutter
-  const rightGutterRight = innerRightRail;                // right edge before right rail
-  const rightGutterX = rightGutterRight - gutter;         // start of right gutter
-
-  // targets in SVG units
-  const bars = {
-    left:   { id: 'led_left',
-              x: leftGutterX + (gutter - vBarW)/2 + 5,
-              y: innerTop,
-              w: vBarW,
-              h: innerBottom - innerTop },
-    right:  { id: 'led_right',
-              x: rightGutterX + (gutter - vBarW)/2 + 5,
-              y: innerTop,
-              w: vBarW,
-              h: innerBottom - innerTop },
-    top:    { id: 'led_top',
-              x: leftGutterX + gutter + 5,
-              y: innerTop - Math.floor(hBarH/2),
-              w: colW + gutter + colW,
-              h: hBarH },
-    bottom: { id: 'led_bottom',
-              x: leftGutterX + gutter + 5,
-              y: innerBottom - Math.floor(hBarH/2),
-              w: colW + gutter + colW,
-              h: hBarH }
+}
+function connect() {
+  if (socket && socket.readyState < 2) return;
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/wled-ws`); socket.binaryType = 'arraybuffer';
+  socket.onmessage = event => {
+    if (typeof event.data === 'string') { try { const data = JSON.parse(event.data); if (data.state) setDevice(data); } catch {} return; }
+    const frame = new Uint8Array(event.data);
+    // WLED Peek binary frames start with a two-byte protocol header.
+    if (frame[0] !== 76 || frame[1] !== 1 || (frame.length - 2) % 3) return;
+    pixels = frame.subarray(2); lastFrameAt = Date.now(); paint();
   };
-
-  // create bar wrappers once
-  const canvases = {};
-  for (const k of Object.keys(bars)) {
-    const wrap = document.createElement('div');
-    wrap.id = bars[k].id + '_wrap';
-    Object.assign(wrap.style, {
-      position: 'absolute',
-      border: '1px solid #1F2937',
-      borderRadius: '8px',
-      background: '#0B1220',
-      overflow: 'hidden'
-    });
-    const c = document.createElement('canvas');
-    c.id = bars[k].id;
-    c.style.width = '100%';
-    c.style.height = '100%';
-    wrap.appendChild(c);
-    canvases[k] = wrap;
-    monitorLayer.appendChild(wrap);
-  }
-
-  // helper: position a bar given SVG-units rect
-  function placeCanvasSVGU(wrap, x, y, w, h) {
-    const rect = svg.getBoundingClientRect();
-    const scaleX = rect.width  / width;   // viewBox -> css px
-    const scaleY = rect.height / height;
-
-    const left = x * scaleX;
-    const top  = y * scaleY;
-    const cssW = Math.max(1, w * scaleX);
-    const cssH = Math.max(1, h * scaleY);
-
-    wrap.style.left   = `${left}px`;
-    wrap.style.top    = `${top}px`;
-    wrap.style.width  = `${cssW}px`;
-    wrap.style.height = `${cssH}px`;
-  }
-
-  // initial placement
-  for (const k of Object.keys(bars)) {
-    const b = bars[k];
-    placeCanvasSVGU(canvases[k], b.x, b.y, b.w, b.h);
-  }
-
-  // re-place on resize (SVG scales responsively)
-  const onResize = () => {
-    for (const k of Object.keys(bars)) {
-      const b = bars[k];
-      placeCanvasSVGU(canvases[k], b.x, b.y, b.w, b.h);
-    }
-    drawMonitor(); // repaint at new size
-  };
-  window.addEventListener('resize', onResize, { passive: true });
-
-  // hint
-  $rackHint.textContent = `Rack: ${U}U (top=U${U}, bottom=U1). LED bars mirror the physical strips (left/right in gutters, top/bottom across span).`;
-
-  // --- helpers ---
-  function rect(x, y, w, h, r, fill, stroke = '#0B1220') {
-    const el = document.createElementNS(svgNS, 'rect');
-    el.setAttribute('x', x); el.setAttribute('y', y);
-    el.setAttribute('width', w); el.setAttribute('height', h);
-    el.setAttribute('rx', r);
-    el.setAttribute('fill', fill);
-    el.setAttribute('stroke', stroke);
-    el.setAttribute('stroke-width', '1');
-    return el;
-  }
-  function text(x, y, str, { fill = '#0B1220', size = 12, anchor = 'middle' } = {}) {
-    const el = document.createElementNS(svgNS, 'text');
-    el.setAttribute('x', x); el.setAttribute('y', y);
-    el.setAttribute('fill', fill);
-    el.setAttribute('font-size', size);
-    el.setAttribute('font-weight', '600');
-    el.setAttribute('text-anchor', anchor);
-    el.textContent = str;
-    return el;
-  }
-  function block(x, y, w, h, fill, label) {
-    const g = document.createElementNS(svgNS, 'g');
-    const r = rect(x, y, w, h, 12, fill, '#0B1220');
-    r.setAttribute('opacity', '0.92');
-    r.setAttribute('filter', 'drop-shadow(0 3px 8px rgba(0,0,0,0.25))');
-    g.appendChild(r);
-
-    const pad = 8;
-    const maxFont = 14;
-    const minFont = 10;
-    const fs = Math.max(minFont, Math.min(maxFont, Math.floor((h - pad * 2) * 0.45)));
-
-    const t = text(x + w / 2, y + h / 2 + fs / 3, label, { fill: '#0B1220', size: fs, anchor: 'middle' });
-    g.appendChild(t);
-
-    const title = document.createElementNS(svgNS, 'title');
-    title.textContent = label;
-    g.appendChild(title);
-
-    return g;
-  }
-  function softColor(key) {
-    const palette = ['#7DD3FC', '#6EE7B7', '#FDE68A', '#F9A8D4', '#A7F3D0', '#C4B5FD', '#FCA5A5', '#93C5FD'];
-    let h = 0; for (let i = 0; i < String(key).length; i++) h = (h * 31 + String(key).charCodeAt(i)) >>> 0;
-    return palette[h % palette.length];
-  }
-  function normalizeUArray(arr, rackUnitsCount = 42) {
-    if (!Array.isArray(arr)) return [];
-    const zeroBased = arr.includes(0);
-    return arr
-      .map(n => parseInt(n, 10))
-      .filter(n => Number.isInteger(n))
-      .map(n => zeroBased ? n + 1 : n)
-      .filter(u => u >= 1 && u <= rackUnitsCount);
-  }
+  socket.onclose = () => { pixels = null; paint(); clearTimeout(reconnect); reconnect = setTimeout(connect, 3000); };
+  socket.onerror = () => socket.close();
 }
-
-// ---------- Equipments list ----------
-function renderEquipments(state) {
-  const eqs = state.equipments || [];
-  $equipList.innerHTML = '';
-
-  if (!eqs.length) {
-    $equipList.innerHTML = '<div class="text-sm text-slate-400">No equipments in config.</div>';
-    return;
-  }
-
-  eqs.forEach(eq => {
-    const sides = (!eq.sides || eq.sides.length === 2) ? 'both' : eq.sides.join(' & ');
-    const units = normalizeUArray(eq.rack_units, state.rackUnitsCount);
-    const colorId = 'c_' + eq.id;
-
-    const card = document.createElement('div');
-    card.className = 'rounded-xl p-3 bg-slate-800/60 border border-slate-700';
-    card.innerHTML = `
-      <div class="flex items-center justify-between gap-2">
-        <div>
-          <div class="font-medium">${eq.name || eq.id}</div>
-          <div class="text-xs text-slate-400">id: ${eq.id} • sides: ${sides} • U: ${units.join(', ') || '-'}</div>
-        </div>
-        <input id="${colorId}" type="color" class="w-10 h-10 rounded-lg bg-slate-900 border border-slate-700" value="#00C2FF">
-      </div>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button data-id="${eq.id}" class="equip-set px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm">Set Color</button>
-        <button data-id="${eq.id}" class="equip-blink px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-sm">Blink</button>
-      </div>
-    `;
-    $equipList.appendChild(card);
-
-    card.querySelector('.equip-set').addEventListener('click', async () => {
-      const color = document.getElementById(colorId).value || '#00C2FF';
-      logLine('equipment set', eq.id, color);
-      const res = await api.equipSet(eq.id, color);
-      logLine('→', res.message || JSON.stringify(res));
-      refresh();
-    });
-    card.querySelector('.equip-blink').addEventListener('click', async () => {
-      const color = document.getElementById(colorId).value || '#FFBF00';
-      logLine('equipment blink', eq.id, color);
-      const res = await api.equipBlink(eq.id, color, 3, 250);
-      logLine('→', res.message || JSON.stringify(res));
-    });
-  });
-
-  function normalizeUArray(arr, rackUnitsCount = 42) {
-    if (!Array.isArray(arr)) return [];
-    const zeroBased = arr.includes(0);
-    return arr
-      .map(n => parseInt(n, 10))
-      .filter(n => Number.isInteger(n))
-      .map(n => zeroBased ? n + 1 : n)
-      .filter(u => u >= 1 && u <= rackUnitsCount);
-  }
+$('apply').onclick = () => target($('apply'), false); $('blink').onclick = () => target($('blink'), true);
+$('units').oninput = () => { const anchor = Number($('units').value.split('-')[0]); if (Number.isInteger(anchor)) selected = anchor; highlight(); }; $('search').oninput = renderEquipment;
+$('power').onclick = () => run($('power'), '/wled/control', { on: !device?.on });
+$('brightness').oninput = () => $('brightnessValue').value = `${Math.round($('brightness').value / 255 * 100)} %`;
+$('brightness').onchange = () => run($('brightness'), '/wled/control', { brightness: Number($('brightness').value) });
+$('release').onclick = () => run($('release'), '/wled/release'); $('stop').onclick = () => run($('stop'), '/animations/stop');
+$('presetApply').onclick = () => run($('presetApply'), '/wled/control', { preset: Number($('preset').value) });
+$('scan').onclick = () => run($('scan'), '/test/scan-u', options());
+document.querySelectorAll('[data-global]').forEach(b => b.onclick = () => run(b, '/' + b.dataset.global));
+document.querySelectorAll('[data-side]').forEach(b => { if (b.tagName === 'BUTTON') b.onclick = () => run(b, '/test/side/' + b.dataset.side); });
+for (const color of ['#00ddaa', '#b9f880', '#7ac9ff', '#bd9fff', '#ffb86b', '#ff6b85', '#ffffff']) {
+  const button = el('button', 'swatch'); button.style.background = color; button.setAttribute('aria-label', `Couleur ${color}`);
+  button.onclick = () => { $('color').value = color; updateColor(); }; $('swatches').append(button);
 }
-
-// ---------- Live LED drawing (only from WS) ----------
-function drawMonitor() {
-  if (WLED_PIXELS && GLOBAL_MAP && WLED_COUNT > 0) {
-    drawSideFromLive('left');
-    drawSideFromLive('right');
-    drawSideFromLive('top');
-    drawSideFromLive('bottom');
-    return;
-  }
-  // placeholders
-  ['left','right','top','bottom'].forEach(id => paintPlaceholder(`led_${id}`));
+function updateColor() { $('hex').textContent = $('color').value.toUpperCase(); document.querySelectorAll('.swatch').forEach(b => b.classList.toggle('active', b.getAttribute('aria-label') === `Couleur ${$('color').value}`)); remember(); }
+$('color').oninput = updateColor; updateColor();
+async function init() {
+  $('refresh').disabled = true;
+  try { config = await request('/status'); renderRack(); renderEquipment(); await sync(); connect(); }
+  catch (e) { online(false, 'Serveur indisponible'); notify(e.message, true); }
+  finally { $('refresh').disabled = false; }
 }
+$('refresh').onclick = init;
+init(); setInterval(sync, 10000);
 
-function paintPlaceholder(id) {
-  const canvas = document.getElementById(id);
-  if (!canvas) return;
-  const cssW = canvas.clientWidth || 100;
-  const cssH = canvas.clientHeight || 20;
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(cssW * dpr);
-  canvas.height = Math.floor(cssH * dpr);
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = '#0B1220';
-  ctx.fillRect(0, 0, cssW, cssH);
-  ctx.fillStyle = '#64748B';
-  ctx.font = '10px ui-sans-serif';
-  ctx.fillText('waiting for live…', 6, cssH - 6);
-  ctx.strokeStyle = '#1F2937';
-  ctx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1);
-}
-
-// Channel mapping: fix blue/green swap if needed
-const CHANNEL_ORDER = 'RBG'; // adjust if needed: RGB / GRB / BGR / ...
-function mapChannels(r,g,b) {
-  switch (CHANNEL_ORDER) {
-    case 'RBG': return [r,b,g];
-    case 'GRB': return [g,r,b];
-    case 'GBR': return [g,b,r];
-    case 'BRG': return [b,r,g];
-    case 'BGR': return [b,g,r];
-    case 'RGB':
-    default:    return [r,g,b];
-  }
-}
-
-// Draw a side from the live frame using GLOBAL_MAP
-function drawSideFromLive(side) {
-  const meta = GLOBAL_MAP?.[side];
-  const canvas = document.getElementById(`led_${side}`);
-  if (!meta || !canvas || !WLED_PIXELS) return;
-
-  const { start, len, reverse } = meta;
-  if (!Number.isInteger(start) || !Number.isInteger(len) || len <= 0) return;
-
-  const cssW = canvas.clientWidth  || 60;
-  const cssH = canvas.clientHeight || 20;
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width  = Math.floor(cssW * dpr);
-  canvas.height = Math.floor(cssH * dpr);
-
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-  // background
-  ctx.fillStyle = '#0B1220';
-  ctx.fillRect(0, 0, cssW, cssH);
-
-  const stride = Math.max(3, Math.round(WLED_PIXELS.length / Math.max(1, WLED_COUNT)));
-  const isHorizontal = (side === 'top' || side === 'bottom');
-
-  if (isHorizontal) {
-    // ---- horizontal bar (top/bottom): fill left -> right ----
-    const tileW = Math.max(1, cssW / Math.max(1, len));
-    for (let i = 0; i < len; i++) {
-      const local = i;
-      const global = start + (reverse ? (len - 1 - local) : local);
-      if (global < 0 || global >= WLED_COUNT) continue;
-
-      const o = global * stride;
-      const B = WLED_PIXELS[o]   | 0;
-      const G = WLED_PIXELS[o+1] | 0;
-      const R = WLED_PIXELS[o+2] | 0;
-      const [r, g, b] = mapChannels(R, G, B);
-
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(i * tileW, 0, tileW + 0.5, cssH);
-    }
-  } else {
-    // ---- vertical bar (left/right): fill top -> bottom ----
-    const tileH = Math.max(1, cssH / Math.max(1, len));
-    for (let i = 0; i < len; i++) {
-      const local = i;
-      const global = start + (reverse ? (len - 1 - local) : local);
-      if (global < 0 || global >= WLED_COUNT) continue;
-
-      const o = global * stride;
-      const B = WLED_PIXELS[o]   | 0;
-      const G = WLED_PIXELS[o+1] | 0;
-      const R = WLED_PIXELS[o+2] | 0;
-      const [r, g, b] = mapChannels(R, G, B);
-
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.fillRect(0, i * tileH, cssW, tileH + 0.5);
-    }
-  }
-
-  // outline
-  ctx.strokeStyle = '#1F2937';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(0.5, 0.5, cssW - 1, cssH - 1);
-}
-
-// ---------- Live WS connect ----------
-function startWledLive() {
-  // Prefer backend-provided IP if available (STATUS.wled_ip), else the fixed one
-  const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-
-  // Reuse current host/port, append your endpoint
-  const wsHost = window.location.host; // includes hostname + port if any
-
-  const URL = `${wsProtocol}//${wsHost}/api/wled-ws`;
-
-  try {
-    if (WLED_WS && (WLED_WS.readyState === WebSocket.OPEN || WLED_WS.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
-  } catch (_) {}
-
-  WLED_WS = new WebSocket(URL);
-  WLED_WS.binaryType = 'arraybuffer';
-
-  WLED_WS.onopen = () => {
-    console.log('[WLED] WS connected:', URL);
-    // enable live view
-    WLED_WS.send(JSON.stringify({ lv: true }));
-  };
-
-  WLED_WS.onmessage = (ev) => {
-    if (typeof ev.data === 'string') {
-      // JSON state – ignore for pixel bars
-      return;
-    }
-    if (ev.data instanceof ArrayBuffer) {
-      const u8 = new Uint8Array(ev.data);
-      const count = Math.floor(u8.length / WLED_STRIDE);
-      if (count > 0) {
-        WLED_PIXELS = u8;
-        WLED_COUNT = count;
-        drawMonitor(); // paint immediately
-      }
-    }
-  };
-
-  WLED_WS.onclose = () => {
-    console.warn('[WLED] WS closed. Reconnecting in 3s…');
-    setTimeout(startWledLive, 3000);
-  };
-
-  WLED_WS.onerror = (e) => {
-    console.error('[WLED] WS error:', e);
-    try { WLED_WS.close(); } catch (_) {}
-  };
-}
-
-// ---------- Initial load ----------
-refresh();
+setInterval(() => { if (pixels && Date.now() - lastFrameAt > 5000) { pixels = null; paint(); } }, 1000);
