@@ -7,6 +7,7 @@ const app = express();
 app.use(express.json({ limit: '128kb' }));
 app.get('/api/health', (req, res) => res.json({ status: 'ok', revision: process.env.APP_REVISION || 'development' }));
 app.use('/api', require('./src/routes/status'));
+app.use('/api', require('./src/routes/config'));
 app.use('/api', require('./src/routes/control').router);
 app.use('/api', require('./src/routes/rack').router);
 app.use('/api', validate, require('./src/routes/led'));

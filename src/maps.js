@@ -1,6 +1,7 @@
+const settings = require('./config');
 // src/maps.js
 const { ledStates } = require('./state');
-const { RACK_UNIT_SIZE } = require('./config');
+
 
 // normalize vertical spec (U -> LEDs) unless unit: "leds"
 function normalizeVerticalSpec(vSpec) {
@@ -11,8 +12,8 @@ function normalizeVerticalSpec(vSpec) {
     return { vStart: vSpec.start, vLength: vSpec.length };
   }
   return {
-    vStart: vSpec.start * RACK_UNIT_SIZE,
-    vLength: vSpec.length * RACK_UNIT_SIZE
+    vStart: vSpec.start * settings.RACK_UNIT_SIZE,
+    vLength: vSpec.length * settings.RACK_UNIT_SIZE
   };
 }
 

@@ -1,5 +1,6 @@
 const axios = require('axios');
-const { config } = require('./config');
+const settings = require('./config');
+const { config } = settings;
 function endpoints() {
   const base = new URL(process.env.WLED_API_URL || `http://${process.env.WLED_LAN_IP || config.common.wled?.ip}/json/state`);
   if (!['http:', 'https:'].includes(base.protocol)) throw new Error('Invalid WLED URL');
@@ -21,7 +22,9 @@ async function send(payload) {
 }
 // Individual LED indices are relative to each existing segment. Never recreate HA segments.
 async function updateWLEDPatch(payload) {
+  const revision = settings.revision;
   return exclusive(async () => {
+    if (revision !== settings.revision) throw new Error('Configuration modifiée. Relancez la commande.');
     const { state } = await readWled();
     const pixels = payload.seg?.i;
     if (!pixels) return send(payload);

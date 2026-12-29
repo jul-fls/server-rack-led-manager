@@ -11,14 +11,9 @@ services:
       NODE_ENV: production
       PORT: "3000"
       WLED_API_URL: ${WLED_API_URL:-http://192.168.30.19/json/state}
-      LED_CONFIG_PATH: /app/led_strip_config.json
+      LED_CONFIG_PATH: /app/data/led_strip_config.json
     volumes:
-      - type: bind
-        source: ${LED_CONFIG_FILE:-/opt/racklight/led_strip_config.json}
-        target: /app/led_strip_config.json
-        read_only: true
-        bind:
-          create_host_path: false
+      - racklight-config:/app/data
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -31,3 +26,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  racklight-config:

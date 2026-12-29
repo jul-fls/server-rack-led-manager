@@ -32,16 +32,33 @@ jobs:
       - name: Build and smoke-test runtime image
         run: |
           docker build --build-arg VCS_REF="$GITHUB_SHA" -t racklight:ci .
-          docker run -d --name racklight-smoke -p 127.0.0.1:3000:3000 racklight:ci
-          trap 'docker logs racklight-smoke; docker rm -f racklight-smoke' EXIT
+          trap 'docker logs racklight-smoke; docker rm -f racklight-smoke; docker volume rm racklight-smoke-config' EXIT
+          docker run -d --name racklight-smoke --read-only --cap-drop ALL --security-opt no-new-privileges:true -v racklight-smoke-config:/app/data -p 127.0.0.1:3000:3000 racklight:ci
           for i in $(seq 1 20); do
             if curl --fail --silent http://127.0.0.1:3000/api/health; then
               curl --fail --silent http://127.0.0.1:3000/web/ > /dev/null
-              exit 0
+              break
             fi
             sleep 1
           done
-          exit 1
+          docker exec -i racklight-smoke node <<'JS'
+          (async () => {
+            const base = 'http://127.0.0.1:3000/api';
+            const config = await (await fetch(base + '/config')).json();
+            config.common.rack_units_count = 10;
+            config.equipments = [];
+            const result = await fetch(base + '/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) });
+            if (!result.ok) throw new Error(await result.text());
+            const status = await (await fetch(base + '/status')).json();
+            if (status.rackUnitsCount !== 10) throw new Error('Hot import failed');
+          })().catch(error => { console.error(error); process.exit(1); });
+          JS
+          docker restart racklight-smoke
+          for i in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health; then break; fi
+            sleep 1
+          done
+          docker exec racklight-smoke node -e "fetch('http://127.0.0.1:3000/api/status').then(r=>r.json()).then(s=>{if(s.rackUnitsCount!==10)process.exit(1)}).catch(()=>process.exit(1))"
 
   publish:
     needs: test

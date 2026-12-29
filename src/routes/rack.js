@@ -1,5 +1,6 @@
+const settings = require('../config');
 const express = require('express');
-const { config, SIDES, ledConfig, RACK_UNITS_COUNT } = require('../config');
+const { config, SIDES, ledConfig } = require('../config');
 const { uToVertical, vToLocal, buildPatch } = require('../math');
 const { updateWLEDPatch } = require('../wled');
 const { normalizeSides } = require('../utils');
@@ -24,7 +25,9 @@ function pairsFor(units, sides, color) {
   return [...pairs.values()];
 }
 async function apply(pairs) {
+  const revision = settings.revision;
   await updateWLEDPatch(buildPatch(pairs));
+  if (revision !== settings.revision) return;
   const { ledStates } = require('../state');
   for (const p of pairs) ledStates[p.side][p.index] = { color: p.color };
 }
@@ -81,7 +84,7 @@ router.post('/test/side/:side', async (req, res) => {
 });
 router.post('/test/scan-u', (req, res) => {
   try {
-    const { from = RACK_UNITS_COUNT, to = 1, interval = 250, times = 3 } = req.body;
+    const { from = settings.RACK_UNITS_COUNT, to = 1, interval = 250, times = 3 } = req.body;
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < to) throw new Error('Bornes de balayage invalides.');
     uToVertical(from); uToVertical(to);
     if (getJob()) return res.status(409).json({ error: 'Une animation est déjà en cours.' });

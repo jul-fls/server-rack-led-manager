@@ -10,6 +10,10 @@ const ledStates = {
   bottom: Array(ledConfig.bottom).fill({ color: '#000000' })
 };
 
+function resetState() {
+  for (const side of Object.keys(ledConfig)) ledStates[side] = Array.from({ length: ledConfig[side] }, () => ({ color: '#000000' }));
+}
+
 // fill a local continuous range on a side
 function rangeToPairs(side, start, length, color) {
   if (!ledStates[side]) throw new Error(`Invalid side "${side}"`);
@@ -39,6 +43,7 @@ function verticalSegmentToLocalPairs(side, vStart, vLength, color) {
 
 module.exports = {
   ledStates,
+  resetState,
   rangeToPairs,
   verticalSegmentToLocalPairs
 };

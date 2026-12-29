@@ -36,7 +36,11 @@ Références : [API JSON WLED](https://kno.wled.ge/interfaces/json-api/), [WebSo
 
 ## Personnalisation
 
-Modifier `led_strip_config.json`, puis redémarrer le service. Le fichier existant est conservé.
+Dans le panneau **Configuration de la baie**, cliquez sur **Exporter JSON** pour télécharger la configuration active sur votre ordinateur. Pour la remplacer, sélectionnez un fichier JSON local, vérifiez le résumé, puis cliquez sur **Appliquer la configuration**. Les unités, équipements et mappings sont mis à jour immédiatement, sans redémarrage ni commande au ruban. Un import est refusé pendant une animation : arrêtez-la d’abord.
+
+La structure, les limites, les unités et les identifiants sont validés avant l’enregistrement. Un fichier invalide ou une erreur d’écriture conserve la configuration précédente. Taille maximale de la configuration complète : **128 Ko**. L’adresse `WLED_API_URL` imposée par le déploiement reste prioritaire sur `common.wled.ip` importé.
+
+En installation locale, les imports modifient le fichier `LED_CONFIG_PATH` (`led_strip_config.json` par défaut). En Docker, ils sont enregistrés dans le volume nommé. Une modification manuelle du fichier hors de l’interface nécessite un redémarrage.
 
 | Champ | Usage |
 | --- | --- |
@@ -67,8 +71,8 @@ image: ghcr.io/jul-fls/server-rack-led-manager:${IMAGE_TAG:-latest}
 
 Préparation sur l’hôte Docker / Portainer :
 
-1. Copier `led_strip_config.json` dans `/opt/racklight/led_strip_config.json` (ou définir `LED_CONFIG_FILE` avec un chemin absolu sur l’hôte Docker). Le fichier doit exister et être lisible par l’UID 1000 ; il est monté en lecture seule.
-2. Créer une stack Docker Standalone avec le contenu de `compose.yaml`. Définir `WLED_API_URL`, `LED_CONFIG_FILE`, `PORT` et éventuellement `BIND_ADDRESS` dans les variables de stack. Le réseau Docker doit pouvoir joindre le contrôleur WLED sur le LAN.
+1. Aucun fichier à préparer sur l’hôte : Compose crée automatiquement le volume nommé `racklight-config` (préfixé par le nom de projet/stack). À sa première utilisation, Docker le remplit avec la configuration initiale fournie par l’image.
+2. Créer une stack Docker Standalone avec le contenu de `compose.yaml`. Définir `WLED_API_URL`, `PORT` et éventuellement `BIND_ADDRESS` dans les variables de stack. Le réseau Docker doit pouvoir joindre le contrôleur WLED sur le LAN.
 3. Laisser `IMAGE_TAG=latest` pour le premier démarrage, après publication de l’image. Le webhook utilisera ensuite un tag `sha-<commit complet>`.
 4. Pour une image GHCR privée, ajouter le registre `ghcr.io` à Portainer avec un jeton ayant `read:packages`. Pour une image publique, aucun jeton de lecture n’est nécessaire.
 5. Activer le webhook de **la stack** et copier son URL. Pour une stack issue de Git, activer le repull des images et le redéploiement forcé selon la version de Portainer.
@@ -80,7 +84,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Le montage est résolu sur l’hôte Docker, pas sur le poste qui affiche Portainer. Le conteneur utilise un système de fichiers en lecture seule, sans capabilities et avec rotation des logs. L’API est destinée au réseau local ; pour un accès Internet, placer une authentification sur le reverse proxy.
+La configuration est conservée dans `/app/data/led_strip_config.json` au sein du volume nommé, accessible en écriture pour les imports. Le reste du système de fichiers du conteneur est en lecture seule, sans capabilities et avec rotation des logs. Une mise à jour d’image ne remplace pas le contenu d’un volume existant. Ne supprimez pas le volume (`docker compose down -v`) si vous souhaitez garder vos réglages. Pour migrer une ancienne stack avec bind mount, sauvegardez son fichier JSON avant la mise à jour, puis importez-le depuis l’interface. L’API est destinée au réseau local ; pour un accès Internet, placer une authentification sur le reverse proxy.
 
 ## CI/CD GitHub Actions
 
@@ -121,5 +125,7 @@ Les routes historiques utiles sont conservées. Toutes les commandes suivantes s
 | `/api/animations/stop` | Annule l’animation et libère les effets |
 | `/api/test/side/left` | Test de direction du côté |
 | `/api/test/scan-u` | `from`, `to`, `times`, `interval` ; balayage descendant |
+
+GET `/api/config` : téléchargement de la configuration active. POST `/api/config` : validation, enregistrement atomique et application à chaud du JSON complet.
 
 GET `/api/status` : géométrie et équipements. GET `/api/wled` : état réel et animation active. GET `/api/health` : service vivant et révision déployée. WS `/api/wled-ws` : aperçu et état en lecture seule. Les erreurs sont retournées en JSON avec un statut HTTP non 2xx.

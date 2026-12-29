@@ -32,7 +32,7 @@ async function animate(frames, times, interval) {
   }
 }
 router.get('/wled', async (req, res) => {
-  try { res.json({ ...(await readWled()), job }); }
+  try { res.json({ ...(await readWled()), job, configRevision: require('../config').revision }); }
   catch (e) { res.status(502).json({ error: `WLED indisponible : ${e.message}` }); }
 });
 router.post('/wled/control', async (req, res) => {

@@ -1,5 +1,6 @@
 const WebSocket = require('ws');
 const { endpoints } = require('../wled');
+const { events } = require('../config');
 // One upstream connection shared by all dashboards, leaving sockets available for HA.
 function setupWledWsProxy(server) {
   const wss = new WebSocket.Server({ noServer: true, maxPayload: 1024 });
@@ -17,6 +18,8 @@ function setupWledWsProxy(server) {
     upstream.on('error', () => upstream?.terminate());
     upstream.on('close', () => { upstream = null; latest = null; if (wss.clients.size) retry = setTimeout(connect, 3000); });
   }
+  const onConfigChange = () => { latest = null; upstream?.terminate(); };
+  events.on('change', onConfigChange);
   server.on('upgrade', (req, socket, head) => {
     if (new URL(req.url, 'http://localhost').pathname !== '/api/wled-ws') return socket.destroy();
     wss.handleUpgrade(req, socket, head, client => {
@@ -30,6 +33,6 @@ function setupWledWsProxy(server) {
       connect();
     });
   });
-  server.on('close', () => { clearTimeout(retry); for (const c of wss.clients) c.terminate(); upstream?.terminate(); wss.close(); });
+  server.on('close', () => { events.off('change', onConfigChange); clearTimeout(retry); for (const c of wss.clients) c.terminate(); upstream?.terminate(); wss.close(); });
 }
 module.exports = { setupWledWsProxy };

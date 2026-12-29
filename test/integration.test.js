@@ -3,7 +3,12 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const { once } = require('node:events');
 const WebSocket = require('ws');
-process.env.LED_CONFIG_PATH = require('node:path').join(__dirname, 'fixtures/rack.json');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const configDirectory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'racklight-test-'));
+process.env.LED_CONFIG_PATH = path.join(configDirectory, 'config.json');
+fs.copyFileSync(path.join(__dirname, 'fixtures/rack.json'), process.env.LED_CONFIG_PATH);
 let mock, server, origin, state, posts, failure, activeSockets = 0;
 function initial() { return { on: true, bri: 100, ps: -1, seg: [{ id: 0, start: 0, stop: 145, on: true, grp: 1, spc: 0, rev: false, mi: false, of: 0 }, { id: 4, start: 145, stop: 300, on: true, grp: 1, spc: 0, rev: false, mi: false, of: 0 }] }; }
 test.before(async () => {
@@ -38,7 +43,7 @@ test.before(async () => {
   await once(server, 'listening'); origin = `http://127.0.0.1:${server.address().port}`;
 });
 test.beforeEach(() => { state = initial(); posts = []; failure = false; require('../src/routes/control').cancel(); });
-test.after(async () => { require('../src/routes/control').cancel(); server.closeAllConnections(); await new Promise(r => server.close(r)); mock.closeAllConnections(); await new Promise(r => mock.close(r)); });
+test.after(async () => { require('../src/routes/control').cancel(); server.closeAllConnections(); await new Promise(r => server.close(r)); mock.closeAllConnections(); await new Promise(r => mock.close(r)); fs.rmSync(configDirectory, { recursive: true }); });
 async function post(path, body = {}) { const response = await fetch(origin + '/api' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: response.status, body: await response.json() }; }
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 test('dashboard, health and mapping are usable without contacting hardware', async () => {
@@ -143,4 +148,77 @@ test('range and equipment commands honor bounds and side preferences', async () 
   assert.equal((await post('/equipment/equip6', { color: '#123456' })).status, 200);
   assert.ok(posts.at(-1).seg.every(s => s.id === 0));
   assert.equal((await post('/equipment/unknown', { color: '#123456' })).status, 404);
+});
+
+async function exportedConfig() { return (await fetch(origin + '/api/config')).json(); }
+function restoreConfig(value) { require('../src/config').saveConfig(value); require('../src/state').resetState(); }
+function smallConfig() {
+  return { common: { rack_units_count: 10, rack_unit_size: 2,
+    left: { length: 12 }, top: { length: 4 }, right: { length: 12, reverse: true }, bottom: { length: 4 }
+  }, equipments: [{ id: 'new-router', name: 'New router', rack_units: [9,10], side: 'right' }] };
+}
+test('export downloads the complete active JSON configuration even with WLED offline', async () => {
+  failure = true;
+  const response = await fetch(origin + '/api/config');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-disposition'), /attachment;.*racklight-config.json/);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const value = await response.json();
+  assert.equal(value.common.rack_units_count, 42);
+  assert.equal(value.equipments[0].id, 'equip6');
+  assert.equal(posts.length, 0);
+});
+test('import persists configuration and updates geometry, state arrays and commands without restart', async () => {
+  const original = await exportedConfig();
+  try {
+    failure = true;
+    assert.equal((await post('/config', smallConfig())).status, 200);
+    assert.equal(posts.length, 0);
+    failure = false;
+    const status = await (await fetch(origin + '/api/status')).json();
+    assert.equal(status.rackUnitsCount, 10); assert.equal(status.rackUnitSize, 2); assert.equal(status.verticalHeight, 20);
+    assert.equal(status.config.left, 12); assert.equal(status.states.left.length, 12);
+    assert.equal(status.sideStart.right, 16); assert.equal(status.equipments[0].id, 'new-router');
+    assert.equal((await post('/rack-unit-u/10', { color: '#ffffff' })).status, 200);
+    assert.equal((await post('/rack-unit-u/11', { color: '#ffffff' })).status, 400);
+    assert.equal((await post('/equipment/new-router', { color: '#ffffff' })).status, 200);
+    assert.equal((await post('/equipment/equip6', { color: '#ffffff' })).status, 404);
+    assert.deepEqual(JSON.parse(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8')), await exportedConfig());
+    const child = spawnSync(process.execPath, ['-e', "console.log(require('./src/config').RACK_UNITS_COUNT)"], { encoding: 'utf8' });
+    assert.equal(child.status, 0); assert.equal(child.stdout.trim(), '10');
+  } finally { restoreConfig(original); }
+});
+test('invalid imports preserve both the current file and the running geometry', async () => {
+  const before = fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8');
+  const revision = require('../src/config').revision;
+  for (const invalid of [null, [], {}, { common: {} },
+    { ...smallConfig(), equipments: [{ id: 'x', rack_units: [11] }] },
+    { ...smallConfig(), equipments: [{ id: 'x', rack_units: [1] }, { id: 'x', rack_units: [2] }] },
+    { ...smallConfig(), common: { ...smallConfig().common, left: { length: -1 } } }
+  ]) assert.equal((await post('/config', invalid)).status, 400);
+  assert.equal(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8'), before);
+  assert.equal(require('../src/config').revision, revision);
+  assert.equal(require('../src/config').RACK_UNITS_COUNT, 42);
+  assert.equal(posts.length, 0);
+});
+test('configuration cannot change during an animation', async () => {
+  const { animate, cancel } = require('../src/routes/control');
+  let started; const firstFrame = new Promise(resolve => started = resolve);
+  const pending = animate([async () => started()], 3, 100);
+  try {
+    await firstFrame;
+    assert.equal((await post('/config', smallConfig())).status, 409);
+    assert.equal(require('../src/config').RACK_UNITS_COUNT, 42);
+  } finally { cancel(); await pending; }
+});
+test('failed persistence leaves current configuration untouched and cleans the temporary file', async () => {
+  const before = fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8');
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = () => { const error = new Error('Read-only volume'); error.code = 'EACCES'; throw error; };
+    assert.equal((await post('/config', smallConfig())).status, 500);
+  } finally { fs.renameSync = rename; }
+  assert.equal(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8'), before);
+  assert.equal(require('../src/config').RACK_UNITS_COUNT, 42);
+  assert.deepEqual(fs.readdirSync(configDirectory), ['config.json']);
 });

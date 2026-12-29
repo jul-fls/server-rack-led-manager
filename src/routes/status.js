@@ -1,14 +1,16 @@
+const settings = require('../config');
 // src/routes/status.js
 const express = require('express');
 const router = express.Router();
 
-const { config, ledConfig, getSideOffsetCalib, RACK_UNIT_SIZE, RACK_UNITS_COUNT, CANONICAL_H } = require('../config');
+const { config, ledConfig, getSideOffsetCalib } = require('../config');
 const { ledStates } = require('../state');
 const { normalizeSides } = require('../utils');
 
 router.get('/status', (req, res) => {
   res.json({
     wled_ip: config.common.wled?.ip,
+    configRevision: settings.revision,
     config: ledConfig,
     reverse: {
       left: config.common.left.reverse,
@@ -28,9 +30,9 @@ router.get('/status', (req, res) => {
       right: getSideOffsetCalib('right'),
       bottom: getSideOffsetCalib('bottom')
     },
-    verticalHeight: CANONICAL_H,
-    rackUnitSize: RACK_UNIT_SIZE,
-    rackUnitsCount: RACK_UNITS_COUNT,
+    verticalHeight: settings.CANONICAL_H,
+    rackUnitSize: settings.RACK_UNIT_SIZE,
+    rackUnitsCount: settings.RACK_UNITS_COUNT,
     equipments: (config.equipments || []).map(e => ({
       id: e.id,
       name: e.name,

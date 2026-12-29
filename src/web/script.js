@@ -38,7 +38,11 @@ function setDevice(data) {
   // Without a live pixel frame, do not pretend segment colors represent individual LEDs.
 }
 async function sync() {
-  try { setDevice(await request('/wled')); }
+  try {
+    const data = await request('/wled');
+    if (config && data.configRevision !== config.configRevision) { config = await request('/status'); renderRack(); renderEquipment(); pixels = null; paint(); }
+    setDevice(data);
+  }
   catch (e) { online(false, 'WLED indisponible'); pixels = null; paint(); }
 }
 function normalizeUnits(eq) { const zero = eq.rack_units.includes(0); return eq.rack_units.map(u => u + (zero ? 1 : 0)); }
@@ -157,7 +161,11 @@ function updateColor() { $('hex').textContent = $('color').value.toUpperCase(); 
 $('color').oninput = updateColor; updateColor();
 async function init() {
   $('refresh').disabled = true;
-  try { config = await request('/status'); renderRack(); renderEquipment(); await sync(); connect(); }
+  try {
+    config = await request('/status');
+    if (Number($('units').value.split('-').pop()) > config.rackUnitsCount) { selected = config.rackUnitsCount; $('units').value = String(selected); }
+    renderRack(); renderEquipment(); await sync(); connect();
+  }
   catch (e) { online(false, 'Serveur indisponible'); notify(e.message, true); }
   finally { $('refresh').disabled = false; }
 }
@@ -165,3 +173,31 @@ $('refresh').onclick = init;
 init(); setInterval(sync, 10000);
 
 setInterval(() => { if (pixels && Date.now() - lastFrameAt > 5000) { pixels = null; paint(); } }, 1000);
+
+let pendingConfig = null;
+$('exportConfig').onclick = () => {
+  const link = document.createElement('a'); link.href = '/api/config'; link.download = 'racklight-config.json'; document.body.append(link); link.click(); link.remove();
+};
+$('configFile').onchange = async () => {
+  pendingConfig = null; $('importConfig').disabled = true;
+  const file = $('configFile').files[0];
+  if (!file) { $('configPreview').textContent = 'Aucun fichier sélectionné.'; return; }
+  try {
+    if (file.size > 128 * 1024) throw new Error('Le fichier dépasse la limite de 128 Ko.');
+    const value = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+    if (!value || typeof value !== 'object' || !value.common || !Array.isArray(value.equipments || [])) throw new Error('Fichier invalide : un objet common et une liste equipments sont attendus.');
+    pendingConfig = value;
+    $('configPreview').textContent = `${file.name} · ${value.common.rack_units_count ?? 42}U · ${(value.equipments || []).length} équipement(s). Cliquez sur Appliquer pour remplacer la configuration actuelle.`;
+    $('importConfig').disabled = false;
+  } catch (error) { $('configPreview').textContent = 'Fichier non chargé.'; notify(error.message, true); }
+};
+$('importConfig').onclick = async () => {
+  if (!pendingConfig) return;
+  $('importConfig').disabled = true;
+  try {
+    const result = await request('/config', pendingConfig);
+    pendingConfig = null; $('configFile').value = ''; pixels = null;
+    $('configPreview').textContent = 'Configuration enregistrée et appliquée.';
+    await init(); notify(result.message);
+  } catch (error) { notify(error.message, true); $('importConfig').disabled = false; }
+};
