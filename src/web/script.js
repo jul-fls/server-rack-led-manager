@@ -66,27 +66,47 @@ function renderRack() {
   const rack = $('rack'); rack.replaceChildren();
   function horizontal(side) { const bar = el('div', `horizontal-leds ${side}`); for (let i = 0; i < config.config[side]; i++) bar.append(led(side, i)); return bar; }
   rack.append(horizontal('top'));
+  const body = el('div', 'rack-body');
+  body.style.setProperty('--rack-units', config.rackUnitsCount);
+  const equipmentUnits = config.equipments.map(eq => ({ eq, units: [...new Set(normalizeUnits(eq))].filter(u => u >= 1 && u <= config.rackUnitsCount).sort((a, b) => a - b) }));
   for (let u = config.rackUnitsCount; u >= 1; u--) {
-    const row = el('div', 'rack-row'); row.dataset.u = u; row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-label', `Sélectionner U${u}`);
+    const row = el('div', 'rack-row'); row.dataset.u = u; row.tabIndex = 0; row.setAttribute('role', 'button');
+    const names = equipmentUnits.filter(({ units }) => units.includes(u)).map(({ eq }) => eq.name || eq.id);
+    row.setAttribute('aria-label', `Sélectionner U${u}${names.length ? ' · ' + names.join(', ') : ''}`);
     const local = side => Math.max(0, Math.min(config.config[side] - 1, Math.round(((u - 1) * config.rackUnitSize + (config.rackUnitSize - 1) / 2) / Math.max(1, config.verticalHeight - 1) * (config.config[side] - 1)) + config.calibrationOffset[side]));
     row.append(el('span', 'unit-label', `U${u}`), led('left', local('left')));
     const slot = el('div', 'rack-slot');
-    const equipment = config.equipments.filter(eq => normalizeUnits(eq).includes(u));
-    const fullWidth = equipment.some(eq => eq.sides.length === 2);
-    function equipmentBlock(eq) { const block = el('span', 'equipment-slot', eq.name || eq.id); block.title = `${eq.name || eq.id} · ${eq.sides.join(' / ')}`; return block; }
-    if (fullWidth) for (const eq of equipment) slot.append(equipmentBlock(eq));
-    else for (const side of ['left', 'right']) {
-      const half = el('span', 'half-slot');
-      const sideEquipment = equipment.filter(eq => eq.sides.includes(side));
-      if (!sideEquipment.length) half.append(el('span', 'empty-slot'));
-      for (const eq of sideEquipment) half.append(equipmentBlock(eq));
-      slot.append(half);
-    }
+    slot.append(el('span', 'empty-slot'), el('span', 'empty-slot'));
     row.append(slot, led('right', local('right')), el('span', 'unit-label', String(u)));
     row.addEventListener('click', e => select(u, e.shiftKey));
     row.addEventListener('keydown', e => { if (['Enter', ' '].includes(e.key)) { e.preventDefault(); select(u, e.shiftKey); } });
-    rack.append(row);
+    body.append(row);
   }
+  // One block per contiguous occupied range. Gaps remain free units.
+  const equipmentLayer = el('div', 'rack-equipment-layer');
+  for (const { eq, units } of equipmentUnits) {
+    const runs = [];
+    for (const u of units) {
+      const previous = runs[runs.length - 1];
+      if (previous && u === previous.max + 1) previous.max = u;
+      else runs.push({ min: u, max: u });
+    }
+    for (const { min, max } of runs) {
+      const height = max - min + 1;
+      const block = el('div', 'rack-equipment');
+      block.dataset.equipment = eq.id;
+      block.dataset.minU = min; block.dataset.maxU = max;
+      block.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${height}`;
+      block.style.gridColumn = eq.sides.length === 2 ? '1 / span 2' : eq.sides[0] === 'right' ? '2' : '1';
+      const range = height === 1 ? `U${min}` : `U${min}–U${max}`;
+      block.title = `${eq.name || eq.id} · ${height}U · ${range}`;
+      block.append(el('span', 'rack-equipment-name', eq.name || eq.id));
+      if (height > 1) block.append(el('span', 'rack-equipment-size', `${height}U · ${range}`));
+      equipmentLayer.append(block);
+    }
+  }
+  body.append(equipmentLayer);
+  rack.append(body);
   rack.append(horizontal('bottom')); highlight();
   $('rackSize').textContent = `${config.rackUnitsCount}U`;
   $('pixelCount').textContent = `${Object.values(config.config).reduce((a,b) => a+b,0)} LEDs`;
