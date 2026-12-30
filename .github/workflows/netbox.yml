@@ -39,6 +39,9 @@ jobs:
           python-version: '3.12'
       - name: Install NetBox and plugin
         run: |
+          # Use the supported binary psycopg distribution in CI, avoiding an old
+          # C extension against the runner's newer PostgreSQL development headers.
+          python -c "from pathlib import Path;p=Path('upstream-netbox/requirements.txt');p.write_text(p.read_text().replace('psycopg[c,pool]','psycopg[binary,pool]'))"
           python -m pip install -r upstream-netbox/requirements.txt
           python -m pip install ./integrations/netbox
       - name: Configure isolated test instance
@@ -47,8 +50,12 @@ jobs:
           cat >> upstream-netbox/netbox/netbox/configuration.py <<'PY'
           ALLOWED_HOSTS = ['localhost', 'testserver']
           SECRET_KEY = 'racklight-plugin-ci-only-not-a-production-secret-key-1234567890'
-          DATABASE = {'NAME':'netbox','USER':'netbox','PASSWORD':'ci-only-password','HOST':'127.0.0.1','PORT':5432}
-          DATABASES = {'default': {**DATABASE, 'ENGINE':'django.db.backends.postgresql'}}
+          _ci_database = {'NAME':'netbox','USER':'netbox','PASSWORD':'ci-only-password','HOST':'127.0.0.1','PORT':5432}
+          if 'DATABASES' in globals():
+              DATABASES = {'default': {**_ci_database, 'ENGINE':'django.db.backends.postgresql'}}
+              globals().pop('DATABASE', None)
+          else:
+              DATABASE = _ci_database
           REDIS = {'tasks':{'HOST':'127.0.0.1','PORT':6379,'DATABASE':0,'SSL':False}, 'caching':{'HOST':'127.0.0.1','PORT':6379,'DATABASE':1,'SSL':False}}
           PLUGINS = ['netbox_racklight']
           PLUGINS_CONFIG = {'netbox_racklight': {'base_url':'http://127.0.0.1:3000','rack_id':1}}
