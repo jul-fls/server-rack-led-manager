@@ -12,8 +12,8 @@ function notify(message, error = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').style.display = 'none', 5000);
   $('log').textContent = `${new Date().toLocaleTimeString()} · ${message}\n` + $('log').textContent.slice(0, 10000);
 }
-async function request(path, body) {
-  const response = await fetch('/api' + path, { ...(body !== undefined ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+async function request(path, body, method = 'POST') {
+  const response = await fetch('/api' + path, { ...(body !== undefined ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || `Erreur HTTP ${response.status}`);
   return result;
@@ -271,3 +271,60 @@ $('importConfig').onclick = async () => {
     await init(); notify(result.message);
   } catch (error) { notify(error.message, true); $('importConfig').disabled = false; }
 };
+
+let editingEquipmentId = null, editorRevision = null, confirmingDelete = false;
+async function openEquipmentEditor(id = null) {
+  closeEquipmentActions();
+  try {
+    await init();
+    const full = await request('/config');
+    const eq = id ? full.equipments.find(e => e.id === id) : null;
+    if (id && !eq) throw new Error('Cet équipement n’existe plus.');
+    editingEquipmentId = id; editorRevision = config.configRevision; confirmingDelete = false;
+    $('equipmentForm').reset(); $('equipmentEditorError').textContent = '';
+    $('equipmentEditorTitle').textContent = id ? 'Modifier l’équipement' : 'Ajouter un équipement';
+    $('equipmentName').value = eq?.name || '';
+    $('equipmentId').value = eq?.id || `equip-${Date.now().toString(36)}`;
+    $('equipmentId').readOnly = !!id;
+    $('equipmentType').value = eq?.type || '';
+    $('equipmentUnits').value = eq ? normalizeUnits(eq).join(', ') : $('units').value;
+    $('equipmentSide').value = eq?.side === 'left' || eq?.side === 'right' ? eq.side : Array.isArray(eq?.side) && eq.side.length === 1 ? eq.side[0] : 'both';
+    $('deleteEquipment').hidden = !id; $('deleteEquipment').textContent = 'Supprimer';
+    $('equipmentEditor').showModal(); $('equipmentName').focus();
+  } catch (error) { notify(error.message, true); }
+}
+function editorEquipment() {
+  const units = new Set();
+  for (const token of $('equipmentUnits').value.split(',')) {
+    const match = token.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!match) throw new Error('Utilisez des unités ou des plages : 5-10 ou 5, 7-9.');
+    const a = Number(match[1]), b = Number(match[2] || match[1]);
+    if (Math.min(a,b) < 1 || Math.max(a,b) > config.rackUnitsCount) throw new Error(`Unités attendues entre 1 et ${config.rackUnitsCount}.`);
+    for (let u = Math.min(a,b); u <= Math.max(a,b); u++) units.add(u);
+  }
+  return { id: $('equipmentId').value.trim(), name: $('equipmentName').value.trim(), type: $('equipmentType').value.trim(), rack_units: [...units].sort((a,b) => a-b), side: $('equipmentSide').value };
+}
+$('addEquipment').onclick = () => openEquipmentEditor();
+$('editEquipment').onclick = () => { if (activeEquipment) openEquipmentEditor(activeEquipment.id); };
+$('closeEquipmentEditor').onclick = () => $('equipmentEditor').close();
+$('equipmentForm').onsubmit = async event => {
+  event.preventDefault(); $('equipmentEditorError').textContent = '';
+  $('saveEquipment').disabled = true; $('deleteEquipment').disabled = true;
+  try {
+    const equipment = editorEquipment();
+    const result = await request(editingEquipmentId ? `/equipment/${encodeURIComponent(editingEquipmentId)}` : '/equipment', { equipment, revision: editorRevision }, editingEquipmentId ? 'PUT' : 'POST');
+    $('equipmentEditor').close(); await init(); notify(result.message);
+  } catch (error) { $('equipmentEditorError').textContent = error.message; }
+  finally { $('saveEquipment').disabled = false; $('deleteEquipment').disabled = false; }
+};
+$('deleteEquipment').onclick = async () => {
+  if (!editingEquipmentId) return;
+  if (!confirmingDelete) { confirmingDelete = true; $('deleteEquipment').textContent = 'Confirmer la suppression'; return; }
+  $('deleteEquipment').disabled = true; $('saveEquipment').disabled = true;
+  try {
+    const result = await request(`/equipment/${encodeURIComponent(editingEquipmentId)}`, { revision: editorRevision }, 'DELETE');
+    $('equipmentEditor').close(); await init(); notify(result.message);
+  } catch (error) { $('equipmentEditorError').textContent = error.message; }
+  finally { $('deleteEquipment').disabled = false; $('saveEquipment').disabled = false; }
+};
+$('equipmentForm').addEventListener('input', () => { confirmingDelete = false; $('deleteEquipment').textContent = 'Supprimer'; });

@@ -222,3 +222,28 @@ test('failed persistence leaves current configuration untouched and cleans the t
   assert.equal(require('../src/config').RACK_UNITS_COUNT, 42);
   assert.deepEqual(fs.readdirSync(configDirectory), ['config.json']);
 });
+test('equipment CRUD persists edits without replacing other rack settings and rejects stale revisions', async () => {
+  const original = await exportedConfig();
+  const mutate = async (method, path, body) => {
+    const response = await fetch(origin + '/api' + path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    const revision = require('../src/config').revision;
+    const created = await mutate('POST', '/equipment', { revision, equipment: { id: 'new', name: 'New server', type: 'server', rack_units: [20,21,22], side: 'right', custom: 'preserved' } });
+    assert.equal(created.status, 201);
+    assert.equal((await mutate('PUT', '/equipment/new', { revision, equipment: { name: 'Stale' } })).status, 409);
+    assert.equal((await mutate('POST', '/equipment', { equipment: { id: 'new', name: 'Duplicate', rack_units: [1] } })).status, 409);
+    const edited = await mutate('PUT', '/equipment/new', { equipment: { name: 'Renamed', rack_units: [23,24], side: 'left' } });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.equipment.custom, 'preserved');
+    const saved = await exportedConfig();
+    assert.deepEqual(saved.common, original.common);
+    assert.equal(saved.equipments.find(e => e.id === 'new').name, 'Renamed');
+    assert.equal((await mutate('PUT', '/equipment/new', { equipment: { rack_units: [999] } })).status, 400);
+    assert.equal((await mutate('DELETE', '/equipment/new', {})).status, 200);
+    assert.equal((await mutate('DELETE', '/equipment/new', {})).status, 404);
+    assert.deepEqual((await exportedConfig()).equipments, original.equipments);
+    assert.equal(posts.length, 0);
+  } finally { restoreConfig(original); }
+});
