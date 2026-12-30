@@ -34,7 +34,26 @@ async function mutateEquipment(req, res, operation) {
       const next = structuredClone(settings.config);
       const index = next.equipments.findIndex(e => e.id === req.params.id);
       if (operation !== 'create' && index < 0) fail(404, 'Équipement inconnu.');
-      if (operation === 'move') {
+      if (operation === 'resize') {
+        const { edge, delta, minU, maxU, revision } = req.body || {};
+        if (!['top', 'bottom'].includes(edge) || ![delta, minU, maxU, revision].every(Number.isInteger)) fail(400, 'Redimensionnement invalide.');
+        const eq = next.equipments[index];
+        const unitsOf = e => [...new Set(e.rack_units.map(u => u + (e.rack_units.includes(0) ? 1 : 0)))];
+        const old = unitsOf(eq);
+        if (minU < 1 || maxU > settings.RACK_UNITS_COUNT || minU > maxU || maxU - minU + 1 > old.length || old.filter(u => u >= minU && u <= maxU).length !== maxU - minU + 1 || old.includes(minU - 1) || old.includes(maxU + 1)) fail(400, 'Plage de départ invalide.');
+        const min = edge === 'bottom' ? minU + delta : minU;
+        const max = edge === 'top' ? maxU + delta : maxU;
+        if (min < 1 || max > settings.RACK_UNITS_COUNT || min > max) fail(400, 'La hauteur doit être au moins 1U et rester dans la baie.');
+        const rest = old.filter(u => u < minU || u > maxU);
+        const range = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+        if (rest.some(u => range.includes(u))) fail(409, 'Cette plage chevauche une autre partie du même équipement.');
+        const { normalizeSides } = require('../utils');
+        const sides = normalizeSides(eq.side);
+        const units = [...rest, ...range].sort((a,b) => a-b);
+        if (next.equipments.some((other, i) => i !== index && normalizeSides(other.side).some(side => sides.includes(side)) && unitsOf(other).some(u => units.includes(u)))) fail(409, 'Cet emplacement est déjà occupé sur ce côté.');
+        equipment = { ...eq, rack_units: units }; next.equipments[index] = equipment;
+      }
+      else if (operation === 'move') {
         if (!Number.isInteger(req.body?.delta) || !Number.isInteger(req.body?.revision)) fail(400, 'Déplacement ou révision invalide.');
         const eq = next.equipments[index];
         const unitsOf = e => e.rack_units.map(u => u + (e.rack_units.includes(0) ? 1 : 0));
@@ -67,6 +86,7 @@ async function mutateEquipment(req, res, operation) {
     res.status(error.status || 500).json({ error: error.status ? error.message : 'Impossible d’enregistrer la configuration.' });
   }
 }
+router.post('/equipment/:id/resize', (req, res) => mutateEquipment(req, res, 'resize'));
 router.post('/equipment/:id/move', (req, res) => mutateEquipment(req, res, 'move'));
 router.post('/equipment', (req, res) => mutateEquipment(req, res, 'create'));
 router.put('/equipment/:id', (req, res) => mutateEquipment(req, res, 'update'));

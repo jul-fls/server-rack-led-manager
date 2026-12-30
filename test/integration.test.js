@@ -289,3 +289,31 @@ test('horizontal drops persist the chosen side without changing height and check
     assert.equal(posts.length, 0);
   } finally { restoreConfig(original); }
 });
+test('resizing either edge preserves the opposite edge and side, persists and rejects collisions or invalid heights', async () => {
+  const original = await exportedConfig();
+  const resize = (id, edge, minU, maxU, delta, revision = require('../src/config').revision) => post(`/equipment/${id}/resize`, { edge, minU, maxU, delta, revision });
+  try {
+    const stale = require('../src/config').revision;
+    assert.equal((await resize('equip6', 'top', 35,36,2)).status, 200);
+    assert.equal((await resize('equip6', 'bottom', 35,38,-2)).status, 200);
+    assert.equal((await resize('equip6', 'top', 33,38,-4)).status, 200);
+    let eq = (await exportedConfig()).equipments.find(e => e.id === 'equip6');
+    assert.deepEqual(eq.rack_units, [33,34]); assert.equal(eq.side, 'left');
+    assert.deepEqual(JSON.parse(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8')).equipments.find(e => e.id === 'equip6').rack_units, [33,34]);
+    assert.equal((await resize('equip6', 'top', 33,34,-2)).status, 400);
+    assert.equal((await resize('equip6', 'bottom', 33,34,-99)).status, 400);
+    assert.equal((await resize('equip6', 'top', 33,34,0.5)).status, 400);
+    assert.equal((await resize('equip6', 'top', 32,34,1)).status, 400);
+    assert.equal((await resize('equip6', 'top', 33,34,1,stale)).status, 409);
+    await post('/equipment', { equipment: { id:'left-block', name:'Left', side:'left', rack_units:[31,32] } });
+    assert.equal((await resize('equip6', 'bottom', 33,34,-2)).status, 409);
+    await post('/equipment', { equipment: { id:'right-block', name:'Right', side:'right', rack_units:[35] } });
+    assert.equal((await resize('equip6', 'top', 33,34,1)).status, 200);
+    await post('/equipment', { equipment: { id:'split', name:'Split', side:'left', rack_units:[5,6,9,10] } });
+    assert.equal((await resize('split', 'top', 5,6,1)).status, 200);
+    eq = (await exportedConfig()).equipments.find(e => e.id === 'split');
+    assert.deepEqual(eq.rack_units, [5,6,7,9,10]);
+    assert.equal((await resize('split', 'top', 5,7,2)).status, 409);
+    assert.equal(posts.length, 0);
+  } finally { restoreConfig(original); }
+});

@@ -139,3 +139,5 @@ GET `/api/status` : géométrie et équipements. GET `/api/wled` : état réel e
 Les équipements peuvent être déplacés verticalement par glisser-déposer, en conservant leurs unités relatives, leur hauteur et leur côté. Sur mobile, utilisez la poignée ⠿ pour garder le défilement tactile ailleurs. Alt + flèche haut/bas déplace de 1U au clavier ; Échap annule un glissement. La nouvelle position est enregistrée automatiquement. Les limites, les collisions sur un même côté et les modifications concurrentes sont vérifiées avant sauvegarde.
 
 Un déplacement horizontal choisit le côté : gauche, droite, ou les deux dans la zone centrale. L’aperçu indique le côté cible, enregistré avec la nouvelle position. Un geste vertical conserve le côté actuel ; les collisions sont vérifiées sur les côtés de destination.
+
+Les poignées en haut et en bas de chaque bloc permettent de redimensionner sa plage en U. Le bord opposé et le côté restent fixes. La hauteur minimale est 1U ; les limites et collisions sont vérifiées avant sauvegarde. Les plages disjointes d’un équipement se redimensionnent séparément sans déplacer les autres plages. Échap annule le geste.
