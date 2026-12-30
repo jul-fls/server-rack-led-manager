@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netbox-racklight"
+version = "0.1.0"
+description = "Control Racklight equipment and maintenance from NetBox devices"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.32.4,<3"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["netbox_racklight*"]
+
+[tool.setuptools.package-data]
+netbox_racklight = ["templates/netbox_racklight/*.html"]

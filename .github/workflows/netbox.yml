@@ -1,0 +1,61 @@
+name: NetBox plugin compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths: ['integrations/netbox/**', '.github/workflows/netbox.yml']
+  pull_request:
+    paths: ['integrations/netbox/**', '.github/workflows/netbox.yml']
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        netbox: ['v4.3.0', 'v4.7.3']
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: netbox
+          POSTGRES_USER: netbox
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: netbox-community/netbox
+          ref: ${{ matrix.netbox }}
+          path: upstream-netbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install NetBox and plugin
+        run: |
+          python -m pip install -r upstream-netbox/requirements.txt
+          python -m pip install ./integrations/netbox
+      - name: Configure isolated test instance
+        run: |
+          cp upstream-netbox/netbox/netbox/configuration_example.py upstream-netbox/netbox/netbox/configuration.py
+          cat >> upstream-netbox/netbox/netbox/configuration.py <<'PY'
+          ALLOWED_HOSTS = ['localhost', 'testserver']
+          SECRET_KEY = 'racklight-plugin-ci-only-not-a-production-secret-key-1234567890'
+          DATABASE = {'NAME':'netbox','USER':'netbox','PASSWORD':'ci-only-password','HOST':'127.0.0.1','PORT':5432}
+          DATABASES = {'default': {**DATABASE, 'ENGINE':'django.db.backends.postgresql'}}
+          REDIS = {'tasks':{'HOST':'127.0.0.1','PORT':6379,'DATABASE':0,'SSL':False}, 'caching':{'HOST':'127.0.0.1','PORT':6379,'DATABASE':1,'SSL':False}}
+          PLUGINS = ['netbox_racklight']
+          PLUGINS_CONFIG = {'netbox_racklight': {'base_url':'http://127.0.0.1:3000','rack_id':1}}
+          PY
+      - name: Load plugin, validate template and URLs
+        working-directory: upstream-netbox/netbox
+        run: |
+          python manage.py migrate --no-input
+          python manage.py check
+          python manage.py shell -c "from django.template.loader import get_template;from django.urls import reverse;get_template('netbox_racklight/device_panel.html');print(reverse('plugins:netbox_racklight:device_action',kwargs={'pk':1}))"

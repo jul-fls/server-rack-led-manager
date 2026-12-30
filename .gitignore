@@ -138,3 +138,11 @@ dist
 # Local browser verification artifacts
 output/
 .playwright-cli/
+# Local operational state (Docker stores it in the named volume)
+operations.json
+operations.json.*.tmp
+__pycache__/
+*.pyc
+*.egg-info/
+
+integrations/netbox/build/

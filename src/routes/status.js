@@ -34,6 +34,7 @@ router.get('/status', (req, res) => {
     rackUnitSize: settings.RACK_UNIT_SIZE,
     rackUnitsCount: settings.RACK_UNITS_COUNT,
     equipments: (config.equipments || []).map(e => ({
+      ...e,
       id: e.id,
       name: e.name,
       rack_units: e.rack_units,

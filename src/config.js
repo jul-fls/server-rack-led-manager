@@ -51,6 +51,7 @@ function validateConfig(input) {
   for (const eq of value.equipments) {
     if (!object(eq) || typeof eq.id !== 'string' || !eq.id.trim() || eq.id.length > 128 || ids.has(eq.id)) throw new Error('Chaque équipement doit avoir un id unique non vide (128 caractères maximum).');
     ids.add(eq.id);
+    require('./metadata').validateMetadata(eq);
     if (eq.name !== undefined && (typeof eq.name !== 'string' || eq.name.length > 256)) throw new Error(`Nom invalide pour ${eq.id}.`);
     if (!Array.isArray(eq.rack_units) || !eq.rack_units.length || eq.rack_units.length > common.rack_units_count) throw new Error(`rack_units invalide pour ${eq.id}.`);
     const zero = eq.rack_units.includes(0);

@@ -1,0 +1,22 @@
+<div class="card">
+  <h5 class="card-header">Racklight</h5>
+  <div class="card-body">
+    <p>Synchronisez d’abord cet appareil avec la baie configurée.</p>
+    {% if perms.dcim.change_device %}
+    <form method="post" action="{% url 'plugins:netbox_racklight:device_action' pk=object.pk %}">
+      {% csrf_token %}
+      <label class="form-label" for="racklight-color">Couleur</label>
+      <input id="racklight-color" name="color" type="color" value="#00ddaa" class="form-control form-control-color mb-2">
+      <label class="form-label" for="racklight-note">Note de maintenance</label>
+      <input id="racklight-note" name="note" maxlength="1000" class="form-control mb-2">
+      <div class="d-flex flex-wrap gap-2">
+        <button name="action" value="light" class="btn btn-primary" type="submit">Éclairer</button>
+        <button name="action" value="identify" class="btn btn-secondary" type="submit">Repérer</button>
+        <button name="action" value="maintenance_on" class="btn btn-warning" type="submit">Maintenance</button>
+        <button name="action" value="maintenance_off" class="btn btn-outline-success" type="submit">Fin maintenance</button>
+        <button name="action" value="sync" class="btn btn-outline-primary" type="submit">Synchroniser vers Racklight</button>
+      </div>
+    </form>
+    {% else %}<p>Permission de modification de l’appareil nécessaire.</p>{% endif %}
+  </div>
+</div>

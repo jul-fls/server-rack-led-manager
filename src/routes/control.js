@@ -22,6 +22,7 @@ async function animate(frames, times, interval) {
       await new Promise(resolve => setTimeout(resolve, interval));
     }
     completed = true;
+    return true;
   } finally {
     try {
       if (completed && token === generation) await exclusive(async () => {

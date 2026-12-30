@@ -97,4 +97,4 @@ router.post('/test/scan-u', (req, res) => {
     res.status(202).json({ message: 'Balayage lancé' });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
-module.exports = { router, unitsFor, pairsFor, validate };
+module.exports = { router, unitsFor, pairsFor, validate, apply };

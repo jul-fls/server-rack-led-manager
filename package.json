@@ -1,6 +1,6 @@
 {
   "name": "server-rack-led-manager",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Dashboard de baie serveur WLED, compatible Home Assistant",
   "main": "server.js",
   "scripts": {
@@ -23,6 +23,7 @@
     "axios": "^1.8.4",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "swagger-ui-express": "^5.0.1",
     "ws": "^8.18.3"
   },
   "engines": {

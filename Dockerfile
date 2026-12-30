@@ -16,7 +16,7 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=3000 LED_CONFIG_PATH=/app/data/led_strip_config.json
 ARG VCS_REF=unknown
 ENV APP_REVISION=${VCS_REF}
-RUN mkdir -p /app/data && chown node:node /app/data
+RUN apk add --no-cache iputils && mkdir -p /app/data && chown node:node /app/data
 LABEL org.opencontainers.image.source="https://github.com/jul-fls/server-rack-led-manager"
 COPY --from=dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package*.json server.js ./

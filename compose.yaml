@@ -10,6 +10,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      API_TOKEN: ${API_TOKEN:-}
       WLED_API_URL: ${WLED_API_URL:-http://192.168.30.19/json/state}
       LED_CONFIG_PATH: /app/data/led_strip_config.json
     volumes:
@@ -17,6 +18,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
     cap_drop:
       - ALL
     security_opt:

@@ -1,0 +1,47 @@
+# Package HA : adapter l'adresse et définir racklight_authorization dans secrets.yaml.
+# Valeur : "Bearer VOTRE_API_TOKEN" (ou chaîne vide si API_TOKEN non défini).
+rest_command:
+  racklight_alert:
+    url: "http://192.168.30.10:3000/api/equipment/{{ equipment_id | urlencode }}/alerts/{{ alert_key | urlencode }}"
+    method: PUT
+    headers:
+      Authorization: !secret racklight_authorization
+    content_type: application/json
+    payload: "{{ {'active': active, 'severity': severity | default('critical'), 'source': 'home-assistant', 'message': message | default(alert_key)} | to_json }}"
+  racklight_maintenance:
+    url: "http://192.168.30.10:3000/api/equipment/{{ equipment_id | urlencode }}/maintenance"
+    method: PUT
+    headers:
+      Authorization: !secret racklight_authorization
+    content_type: application/json
+    payload: "{{ {'active': active, 'note': note | default('Intervention Home Assistant')} | to_json }}"
+  racklight_telemetry:
+    url: "http://192.168.30.10:3000/api/equipment/{{ equipment_id | urlencode }}/telemetry"
+    method: POST
+    headers:
+      Authorization: !secret racklight_authorization
+    content_type: application/json
+    payload: "{{ {'metrics': metrics} | to_json }}"
+
+# Exemples d'actions à utiliser dans vos automatisations :
+# - action: rest_command.racklight_alert
+#   data:
+#     equipment_id: equip2
+#     alert_key: disk-smart
+#     active: true
+#     severity: critical
+#     message: "Disque SMART en défaut"
+# Pour résoudre la même alerte, envoyer active: false avec la même clé.
+# - action: rest_command.racklight_maintenance
+#   data:
+#     equipment_id: equip2
+#     active: false
+# - action: rest_command.racklight_telemetry
+#   data:
+#     equipment_id: equip2
+#     metrics:
+#       temperature: 62
+#       ram: 75
+#       disk: 81
+#       smartHealthy: true
+# Ces nombres sont des exemples : les remplacer par vos capteurs réels.

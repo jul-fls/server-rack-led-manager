@@ -1,5 +1,7 @@
 # Racklight · Server Rack LED Manager
 
+Nouveau : alertes par appareil, état réseau, sélection multiple, fiches enrichies et maintenance manuelle persistante. **[Guide monitoring, API Swagger, agent et NetBox](docs/operations.md)**.
+
 Le bouton **+ Équipement** ajoute un appareil. Depuis un bloc, **Modifier cet équipement** permet de changer le nom, le type, les unités occupées et le côté éclairé, ou de supprimer l’appareil après confirmation. Les changements sont persistants et appliqués sans redémarrage.
 
 Cliquez sur le bloc d’un équipement dans la baie pour choisir sa couleur et utiliser **Éclairer** ou **Repérer**. La recherche met en évidence les appareils correspondants directement dans la baie ; les graduations U gardent la sélection manuelle et Maj + clic.

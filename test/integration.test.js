@@ -1,3 +1,4 @@
+process.env.API_TOKEN = '';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -316,4 +317,140 @@ test('resizing either edge preserves the opposite edge and side, persists and re
     assert.equal((await resize('split', 'top', 5,7,2)).status, 409);
     assert.equal(posts.length, 0);
   } finally { restoreConfig(original); }
+});
+test('manual maintenance persists without a timer and reports WLED failures without losing state', async () => {
+  const request = async body => {
+    const response = await fetch(origin + '/api/equipment/equip6/maintenance', { method:'PUT', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
+    return { status:response.status, body:await response.json() };
+  };
+  try {
+    failure = true;
+    const enabled = await request({ active:true,note:'Manual intervention' });
+    assert.equal(enabled.status,200); assert.equal(enabled.body.operation.maintenance.active,true); assert.ok(enabled.body.ledError);
+    const child = spawnSync(process.execPath,['-e',"console.log(require('./src/operations').view('equip6').maintenance.active)"],{encoding:'utf8'});
+    assert.equal(child.stdout.trim(),'true');
+    const snapshot = await (await fetch(origin + '/api/operations')).json();
+    assert.equal(snapshot.equipments[0].status,'maintenance');
+    assert.equal((await request({active:'false'})).status,400);
+    failure=false;
+    const disabled=await request({active:false}); assert.equal(disabled.body.operation.maintenance.active,false);
+    assert.equal(state.seg[0].frz,false);
+  } finally {failure=false;await request({active:false});}
+});
+test('external alerts can be raised and resolved idempotently per source and key', async () => {
+  const update=async body=> {const r=await fetch(origin+'/api/equipment/equip6/alerts/smart',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,body:await r.json()};};
+  assert.equal((await update({active:true,severity:'critical',message:'Disk failed',source:'home-assistant'})).status,200);
+  const again=await update({active:true,severity:'critical',source:'home-assistant'});
+  assert.equal(again.body.operation.alerts.filter(a=>a.key==='smart'&&a.source==='home-assistant').length,1);
+  assert.equal(again.body.operation.status,'critical');
+  assert.equal((await update({active:true,source:'monitor'})).status,400);
+  assert.equal((await update({active:true,severity:'bad'})).status,400);
+  await update({active:false,source:'home-assistant'});
+  assert.equal(require('../src/operations').view('equip6').alerts.filter(a=>a.source==='home-assistant').length,0);
+  assert.equal(posts.length,0); // LEDs opt-in for automatic alerts
+});
+test('telemetry evaluates thresholds, SMART, freshness and rejects stale or invalid samples', async () => {
+  const report=body=>post('/equipment/equip6/telemetry',body);
+  const old=new Date(Date.now()-900000).toISOString();
+  const critical=await report({observedAt:old,metrics:{temperature:90,disk:98,ram:96,cpu:99,smartHealthy:false,online:true}});
+  assert.equal(critical.status,200);
+  assert.ok(critical.body.operation.alerts.some(a=>a.key==='smart'));
+  assert.ok(critical.body.operation.alerts.some(a=>a.key==='telemetry-stale'));
+  assert.equal(critical.body.operation.status,'critical');
+  const partial=await report({metrics:{online:true}});
+  assert.ok(partial.body.operation.alerts.some(a=>a.key==='smart'));
+  assert.equal(partial.body.operation.metrics.smartHealthy,undefined);
+  assert.equal((await report({observedAt:new Date(Date.parse(old)-1000).toISOString(),metrics:{disk:1}})).status,409);
+  for(const metrics of [{ram:101},{smartHealthy:'yes'},{temperature:null},{bad:10},{}]) assert.equal((await report({metrics})).status,400);
+  const healthy=await report({metrics:{temperature:40,disk:20,ram:30,cpu:10,smartHealthy:true,online:true}});
+  assert.equal(healthy.body.operation.status,'online');assert.equal(healthy.body.operation.alerts.length,0);
+  assert.equal(posts.length,0);
+});
+test('monitoring applies consecutive-failure thresholds and recovers after a good probe', async () => {
+  const original=await exportedConfig();
+  try {
+    const settings=require('../src/config');
+    const updated=structuredClone(original);Object.assign(updated.equipments[0],{ip:'127.0.0.1',monitor:{enabled:true,method:'tcp',port:22,failureThreshold:2}});restoreConfig(updated);
+    const monitor=require('../src/monitor');
+    await monitor.runOnce(async()=>({online:false,diagnostic:'test timeout'}));
+    assert.notEqual(require('../src/operations').view('equip6').online,false);
+    await monitor.runOnce(async()=>({online:false,diagnostic:'test timeout'}));
+    assert.equal(require('../src/operations').view('equip6').online,false);
+    await monitor.runOnce(async()=>({online:true}));
+    assert.equal(require('../src/operations').view('equip6').online,true);
+    assert.equal(require('../src/operations').view('equip6').alerts.some(a=>a.key==='offline'),false);
+    assert.equal(posts.length,0);
+  } finally {restoreConfig(original);}
+});
+test('batch selection validates all targets before writing and preserves equipment side mappings', async () => {
+  const original=await exportedConfig();
+  try {
+    const updated=structuredClone(original);updated.equipments.push({id:'right',name:'Right',rack_units:[35,36],side:'right'});restoreConfig(updated);
+    assert.equal((await post('/equipment-actions',{ids:['equip6','missing'],action:'light'})).status,404);assert.equal(posts.length,0);
+    assert.equal((await post('/equipment-actions',{ids:['equip6','right'],action:'light',color:'#abcdef'})).status,200);
+    assert.deepEqual(posts.at(-1).seg.map(s=>s.id).sort(),[0,4]);
+    assert.equal((await post('/equipment-actions',{ids:[],action:'light'})).status,400);
+  } finally {restoreConfig(original);}
+});
+test('enriched metadata survives edits, export and status, and rejects unsafe links or invalid probe settings', async () => {
+  const original=await exportedConfig();
+  try {
+    const updated=structuredClone(original);Object.assign(updated.equipments[0],{ip:'host.local',admin_url:'https://admin.example',model:'R730',serial:'abc',notes:'Rack notes',monitor:{enabled:true,method:'ping',ledAlerts:false,thresholds:{ram:80}}});
+    assert.equal((await post('/config',updated)).status,200);
+    const status=await (await fetch(origin+'/api/status')).json();assert.equal(status.equipments[0].notes,'Rack notes');
+    for(const bad of [{admin_url:'javascript:alert(1)'},{ip:'-bad-command'},{monitor:{enabled:true,host:'bad;echo hello'}},{monitor:{thresholds:{ram:200}}}]) {
+      const invalid=structuredClone(updated);Object.assign(invalid.equipments[0],bad);assert.equal((await post('/config',invalid)).status,400);
+    }
+  } finally {restoreConfig(original);}
+});
+test('Swagger is served locally, documents management and operations, and optional bearer auth protects API', async () => {
+  const spec=await (await fetch(origin+'/api/openapi.json')).json();
+  assert.equal(spec.openapi,'3.0.3');assert.ok(spec.paths['/equipment/{id}/maintenance']);assert.ok(spec.paths['/equipment/{id}/resize']);
+  assert.equal((await fetch(origin+'/api/docs/')).status,200);
+  process.env.API_TOKEN='test-token';
+  try {
+    assert.equal((await fetch(origin+'/api/operations')).status,401);
+    assert.equal((await fetch(origin+'/api/operations',{headers:{authorization:'Bearer test-token'}})).status,200);
+    assert.equal((await fetch(origin+'/api/health')).status,200);
+    assert.equal((await fetch(origin+'/api/docs/')).status,200);
+    await new Promise((resolve,reject)=>{
+      const ws=new WebSocket(origin.replace('http:','ws:')+'/api/wled-ws');
+      ws.on('unexpected-response',(req,res)=>{assert.equal(res.statusCode,401);ws.terminate();resolve();});ws.on('error',()=>{});ws.on('open',()=>{ws.close();reject(new Error('Unauthenticated websocket accepted'));});
+    });
+  } finally {delete process.env.API_TOKEN;}
+});
+test('automatic alert LEDs blink only the affected equipment and resolve without clearing manual maintenance', async () => {
+  const original=await exportedConfig();
+  try {
+    const updated=structuredClone(original);updated.equipments[0].monitor={ledAlerts:true,alertMode:'blink'};restoreConfig(updated);
+    const result=await post('/equipment/equip6/telemetry',{metrics:{disk:99,online:true}});
+    assert.equal(result.status,200);assert.equal(result.body.operation.status,'critical');
+    assert.ok(posts.length>=8);assert.ok(posts.filter(p=>p.seg?.some(s=>s.i)).every(p=>p.seg.every(s=>s.id===0)));
+    assert.equal(require('../src/routes/control').getJob(),null);
+    await post('/equipment/equip6/telemetry',{metrics:{disk:10,online:true}});
+    await require('../src/operations').maintenance('equip6',{active:true,note:'Manual until explicitly ended'});
+    await post('/equipment/equip6/telemetry',{metrics:{disk:1,online:true}});
+    assert.equal(require('../src/operations').view('equip6').maintenance.active,true);
+    await require('../src/operations').maintenance('equip6',{active:false});
+  } finally {restoreConfig(original);}
+});
+test('operations storage errors do not partially change maintenance or telemetry', async () => {
+  const ops=require('../src/operations');const before=JSON.stringify(ops.view('equip6'));const rename=fs.renameSync;
+  try {
+    fs.renameSync=()=>{throw new Error('Storage unavailable');};
+    const result=await post('/equipment/equip6/telemetry',{metrics:{ram:80,online:false}});
+    assert.equal(result.status,500);
+  } finally {fs.renameSync=rename;}
+  assert.equal(JSON.stringify(ops.view('equip6')),before);
+  assert.equal(fs.readdirSync(configDirectory).some(name=>name.endsWith('.tmp')),false);
+});
+test('authorized dashboard WebSocket accepts the same bearer token encoded as a subprotocol', async () => {
+  process.env.API_TOKEN='dashboard-test-key';
+  const token=Buffer.from(process.env.API_TOKEN).toString('base64url');
+  const ws=new WebSocket(origin.replace('http:','ws:')+'/api/wled-ws',['racklight','racklight-auth.'+token]);
+  try {
+    const first=once(ws,'message');await once(ws,'open');
+    const [data]=await first;assert.ok(JSON.parse(data.toString()).state);
+    assert.equal(ws.protocol,'racklight');
+  } finally {ws.close();await once(ws,'close');delete process.env.API_TOKEN;await delay(30);}
 });

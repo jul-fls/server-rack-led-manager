@@ -1,6 +1,9 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let config, device, pixels, socket, selected = 20, reconnect, toastTimer, lastFrameAt = 0;
+let selectedEquipment = new Set(), selectionMode = false, operations = { equipments: [], events: [] };
+let tokenAsked = false;
+let apiToken = ''; try { apiToken = sessionStorage.getItem('racklight-api-token') || ''; } catch {}
 let preferences = {};
 try { preferences = JSON.parse(localStorage.getItem('racklight') || '{}'); } catch {}
 for (const id of ['color', 'times', 'interval']) if (preferences[id]) $(id).value = preferences[id];
@@ -13,7 +16,12 @@ function notify(message, error = false) {
   $('log').textContent = `${new Date().toLocaleTimeString()} · ${message}\n` + $('log').textContent.slice(0, 10000);
 }
 async function request(path, body, method = 'POST') {
-  const response = await fetch('/api' + path, { ...(body !== undefined ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) });
+  const response = await fetch('/api' + path, { ...(body !== undefined ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}), headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(apiToken ? { Authorization: `Bearer ${apiToken}` } : {}) }, signal: AbortSignal.timeout(15000) });
+  if (response.status === 401 && !apiToken && !tokenAsked) {
+    tokenAsked = true;
+    const token = window.prompt('Clé API Racklight (API_TOKEN) :');
+    if (token) { apiToken = token; try { sessionStorage.setItem('racklight-api-token', token); } catch {} return request(path, body, method); }
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || `Erreur HTTP ${response.status}`);
   return result;
@@ -100,7 +108,7 @@ function renderRack() {
       block.setAttribute('aria-controls', 'equipmentActions');
       block.setAttribute('aria-expanded', 'false');
       block.dataset.search = `${eq.name || eq.id} ${eq.id}`.toLocaleLowerCase();
-      block.addEventListener('click', event => { if (event.target.closest('.equipment-resize-handle') || Date.now() < suppressEquipmentClickUntil) { event.preventDefault(); return; } openEquipmentActions(eq, block); });
+      block.addEventListener('click', event => { if (selectionMode || event.ctrlKey || event.metaKey) { toggleEquipmentSelection(eq.id); event.preventDefault(); return; } if (event.target.closest('.equipment-resize-handle') || Date.now() < suppressEquipmentClickUntil) { event.preventDefault(); return; } openEquipmentActions(eq, block); });
       const grip = el('span', 'equipment-drag-handle', '⠿');
       grip.title = 'Glisser pour déplacer'; grip.setAttribute('aria-hidden', 'true'); block.append(grip);
       block.addEventListener('pointerdown', event => startRackDrag(event, eq, block, body));
@@ -112,6 +120,8 @@ function renderRack() {
         handle.dataset.edge = edge; handle.title = edge === 'top' ? 'Tirer pour ajuster le haut' : 'Tirer pour ajuster le bas'; handle.setAttribute('aria-hidden', 'true'); block.append(handle);
       }
       block.dataset.equipment = eq.id;
+      block.append(el('span', 'equipment-status-dot'));
+      block.classList.toggle('multi-selected', selectedEquipment.has(eq.id));
       block.dataset.minU = min; block.dataset.maxU = max;
       block.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${height}`;
       block.style.gridColumn = eq.sides.length === 2 ? '1 / span 2' : eq.sides[0] === 'right' ? '2' : '1';
@@ -127,6 +137,8 @@ function renderRack() {
   rack.append(horizontal('bottom')); highlight(); filterRackEquipment();
   $('rackSize').textContent = `${config.rackUnitsCount}U`;
   $('pixelCount').textContent = `${Object.values(config.config).reduce((a,b) => a+b,0)} LEDs`;
+  selectedEquipment = new Set([...selectedEquipment].filter(id => config.equipments.some(eq => eq.id === id)));
+  updateSelection(); paintOperations();
   $('mapping').textContent = Object.keys(config.config).map(s => `${s}: ${config.config[s]} LEDs · départ ${config.sideStart[s]} · inversé ${config.reverse[s]} · décalage U ${config.calibrationOffset[s]}`).join('\n');
 }
 let activeEquipment = null;
@@ -162,6 +174,7 @@ function openEquipmentActions(eq, block) {
   document.querySelectorAll('.rack-equipment').forEach(candidate => candidate.classList.toggle('is-active', candidate.dataset.equipment === eq.id));
   block.setAttribute('aria-expanded', 'true');
   $('equipmentActions').showPopover();
+  paintEquipmentDetails(eq);
   positionEquipmentActions();
 }
 function filterRackEquipment() {
@@ -212,7 +225,7 @@ function paint() {
 }
 function connect() {
   if (socket && socket.readyState < 2) return;
-  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/wled-ws`); socket.binaryType = 'arraybuffer';
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/wled-ws`, apiToken ? ['racklight', 'racklight-auth.' + btoa(unescape(encodeURIComponent(apiToken))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')] : []); socket.binaryType = 'arraybuffer';
   socket.onmessage = event => {
     if (typeof event.data === 'string') { try { const data = JSON.parse(event.data); if (data.state) setDevice(data); } catch {} return; }
     const frame = new Uint8Array(event.data);
@@ -244,7 +257,7 @@ async function init() {
   try {
     config = await request('/status');
     if (Number($('units').value.split('-').pop()) > config.rackUnitsCount) { selected = config.rackUnitsCount; $('units').value = String(selected); }
-    renderRack(); await sync(); connect();
+    renderRack(); await sync(); await refreshOperations(); connect();
   }
   catch (e) { online(false, 'Serveur indisponible'); notify(e.message, true); }
   finally { $('refresh').disabled = false; }
@@ -297,6 +310,12 @@ async function openEquipmentEditor(id = null) {
     $('equipmentId').value = eq?.id || `equip-${Date.now().toString(36)}`;
     $('equipmentId').readOnly = !!id;
     $('equipmentType').value = eq?.type || '';
+    for (const [id, key] of Object.entries({equipmentIp:'ip', equipmentAdminUrl:'admin_url', equipmentNetboxUrl:'netbox_url', equipmentModel:'model', equipmentSerial:'serial', equipmentNotes:'notes'})) $(id).value = eq?.[key] || '';
+    $('monitorEnabled').checked = !!eq?.monitor?.enabled; $('monitorLeds').checked = !!eq?.monitor?.ledAlerts;
+    $('monitorAlertMode').value = eq?.monitor?.alertMode || 'blink';
+    $('monitorMethod').value = eq?.monitor?.method || 'ping'; $('monitorHost').value = eq?.monitor?.host || '';
+    $('monitorPort').value = eq?.monitor?.port || 22; $('monitorFailures').value = eq?.monitor?.failureThreshold || 3; $('monitorStale').value = eq?.monitor?.staleSeconds || 300;
+    for (const [id, key, fallback] of [['thresholdTemp','temperature',80],['thresholdDisk','disk',90],['thresholdRam','ram',90],['thresholdCpu','cpu',95]]) $(id).value = eq?.monitor?.thresholds?.[key] ?? fallback;
     $('equipmentUnits').value = eq ? normalizeUnits(eq).join(', ') : $('units').value;
     $('equipmentSide').value = eq?.side === 'left' || eq?.side === 'right' ? eq.side : Array.isArray(eq?.side) && eq.side.length === 1 ? eq.side[0] : 'both';
     $('deleteEquipment').hidden = !id; $('deleteEquipment').textContent = 'Supprimer';
@@ -312,7 +331,7 @@ function editorEquipment() {
     if (Math.min(a,b) < 1 || Math.max(a,b) > config.rackUnitsCount) throw new Error(`Unités attendues entre 1 et ${config.rackUnitsCount}.`);
     for (let u = Math.min(a,b); u <= Math.max(a,b); u++) units.add(u);
   }
-  return { id: $('equipmentId').value.trim(), name: $('equipmentName').value.trim(), type: $('equipmentType').value.trim(), rack_units: [...units].sort((a,b) => a-b), side: $('equipmentSide').value };
+  return { ...editorMetadata(), id: $('equipmentId').value.trim(), name: $('equipmentName').value.trim(), type: $('equipmentType').value.trim(), rack_units: [...units].sort((a,b) => a-b), side: $('equipmentSide').value };
 }
 $('addEquipment').onclick = () => openEquipmentEditor();
 $('editEquipment').onclick = () => { if (activeEquipment) openEquipmentEditor(activeEquipment.id); };
@@ -361,7 +380,7 @@ async function moveEquipment(eq, delta, revision, side = equipmentSide(eq)) {
   finally { movingEquipment = false; $('dragStatus').textContent = ''; }
 }
 function startRackDrag(event, eq, block, body) {
-  if (movingEquipment || rackDrag || event.button !== 0 || (event.pointerType === 'touch' && !event.target.closest('.equipment-drag-handle,.equipment-resize-handle'))) return;
+  if (selectionMode || event.ctrlKey || event.metaKey || movingEquipment || rackDrag || event.button !== 0 || (event.pointerType === 'touch' && !event.target.closest('.equipment-drag-handle,.equipment-resize-handle'))) return;
   const d = rackDrag = { eq, block, body, pointer: event.pointerId, resizeEdge: event.target.closest('.equipment-resize-handle')?.dataset.edge, minU: Number(block.dataset.minU), maxU: Number(block.dataset.maxU), startX: event.clientX, x: event.clientX, startY: event.clientY, y: event.clientY, side: equipmentSide(eq), startBodyTop: body.getBoundingClientRect().top, rowHeight: body.querySelector('.rack-row').getBoundingClientRect().height, revision: config.configRevision, delta: 0, active: false, ghosts: [], frame: null };
   block.setPointerCapture(event.pointerId);
   function update(e) {
@@ -434,3 +453,62 @@ async function resizeEquipment(eq, d) {
   } catch (error) { notify(error.message, true); await init(); }
   finally { movingEquipment = false; $('dragStatus').textContent = ''; }
 }
+
+function editorMetadata() {
+  const result = {};
+  for (const [id,key] of Object.entries({equipmentIp:'ip', equipmentAdminUrl:'admin_url', equipmentNetboxUrl:'netbox_url', equipmentModel:'model', equipmentSerial:'serial', equipmentNotes:'notes'})) result[key] = $(id).value.trim();
+  result.monitor = { enabled:$('monitorEnabled').checked, ledAlerts:$('monitorLeds').checked, alertMode:$('monitorAlertMode').value, method:$('monitorMethod').value, host:$('monitorHost').value.trim(), port:Number($('monitorPort').value), failureThreshold:Number($('monitorFailures').value), staleSeconds:Number($('monitorStale').value), thresholds:{ temperature:Number($('thresholdTemp').value),disk:Number($('thresholdDisk').value),ram:Number($('thresholdRam').value),cpu:Number($('thresholdCpu').value) } };
+  return result;
+}
+function toggleEquipmentSelection(id) { if (selectedEquipment.has(id)) selectedEquipment.delete(id); else { if(selectedEquipment.size >= 100)return notify('Sélection limitée à 100 équipements.',true); selectedEquipment.add(id); } updateSelection(); }
+function updateSelection() {
+  $('selectionCount').textContent = `${selectedEquipment.size} sélectionné(s)`;
+  $('multiSelect').setAttribute('aria-pressed',String(selectionMode));
+  $('selectionLight').disabled = $('selectionIdentify').disabled = !selectedEquipment.size;
+  document.querySelectorAll('.rack-equipment:not(.equipment-drop-preview)').forEach(block => block.classList.toggle('multi-selected',selectedEquipment.has(block.dataset.equipment)));
+}
+$('multiSelect').onclick = () => { selectionMode = !selectionMode; closeEquipmentActions(); updateSelection(); };
+$('selectionClear').onclick = () => { selectedEquipment.clear(); updateSelection(); };
+async function selectionAction(action, button) { await run(button, '/equipment-actions', { ids:[...selectedEquipment],action,...options() }); updateSelection(); }
+$('selectionLight').onclick = () => selectionAction('light',$('selectionLight'));
+$('selectionIdentify').onclick = () => selectionAction('identify',$('selectionIdentify'));
+const statusNames = { unknown:'État inconnu',online:'En ligne',offline:'Hors ligne',maintenance:'Maintenance',critical:'Critique',warning:'Avertissement' };
+async function refreshOperations() {
+  try { operations = await request('/operations'); paintOperations(); if(activeEquipment) { paintEquipmentDetails(activeEquipment); positionEquipmentActions(); } }
+  catch (error) { $('alertCount').textContent = 'Indisponible'; }
+}
+function paintOperations() {
+  const byId = new Map(operations.equipments.map(r => [r.id,r]));
+  document.querySelectorAll('.rack-equipment').forEach(block => { const r = byId.get(block.dataset.equipment); block.dataset.status = r?.status || 'unknown'; const dot = block.querySelector('.equipment-status-dot'); if(dot) dot.title = statusNames[r?.status || 'unknown']; });
+  $('alertList').replaceChildren();
+  const alerts = operations.equipments.flatMap(r => r.alerts.map(a => ({...a,equipmentId:r.id,maintenance:r.maintenance.active})));
+  $('alertCount').textContent = `${alerts.length} alerte(s)`;
+  for (const alert of alerts) { const eq = config?.equipments.find(e=>e.id===alert.equipmentId); const line = el('div','alert-item'); line.append(el('strong','',eq?.name || alert.equipmentId),el('span','',`${alert.severity === 'critical' ? 'Critique' : 'Avertissement'} · ${alert.message}${alert.maintenance ? ' · Maintenance active' : ''}`)); $('alertList').append(line); }
+  if(!alerts.length) $('alertList').append(el('p','footnote','Aucune alerte active. Les appareils sans données restent inconnus.'));
+  $('operationEvents').replaceChildren();
+  for(const event of operations.events.slice(0,20)) $('operationEvents').append(el('p','footnote',`${new Date(event.at).toLocaleString()} · ${event.equipmentId} · ${event.message}`));
+}
+function paintEquipmentDetails(eq) {
+  const r = operations.equipments.find(r => r.id === eq.id);
+  $('equipmentDetails').replaceChildren();
+  for (const [label,key] of [['IP','ip'],['Modèle','model'],['Série','serial'],['Notes','notes']]) if(eq[key]) $('equipmentDetails').append(el('p','footnote',`${label} : ${eq[key]}`));
+  for(const [label,key] of [['Administration ↗','admin_url'],['NetBox ↗','netbox_url']]) if(eq[key]) { try { const url = new URL(eq[key]); if(!['http:','https:'].includes(url.protocol))continue; const link = el('a','docs-link',label); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; $('equipmentDetails').append(link); } catch {} }
+  $('equipmentOperation').textContent = statusNames[r?.status || 'unknown'] + (r?.pingDiagnostic ? ` · ${r.pingDiagnostic}` : '');
+  $('equipmentMetrics').replaceChildren();
+  for(const [label,key,unit] of [['Température','temperature','°C'],['Disque','disk','%'],['RAM','ram','%'],['CPU','cpu','%']]) $('equipmentMetrics').append(el('span','metric-value',`${label} : ${r?.metrics[key] ?? '—'} ${unit}`));
+  $('equipmentMetrics').append(el('span','metric-value',`SMART : ${r?.metrics.smartHealthy === true ? 'OK' : r?.metrics.smartHealthy === false ? 'Défaut' : '—'}`));
+  if(r?.metricsAt) $('equipmentMetrics').append(el('p','footnote',`Mesures : ${new Date(r.metricsAt).toLocaleString()}`));
+  if(document.activeElement !== $('maintenanceNote')) $('maintenanceNote').value = r?.maintenance.note || '';
+  $('maintenanceToggle').textContent = r?.maintenance.active ? 'Terminer la maintenance' : 'Activer la maintenance';
+}
+$('maintenanceToggle').onclick = async () => {
+  if(!activeEquipment)return;
+  const id = activeEquipment.id, current = operations.equipments.find(r=>r.id===id);
+  $('maintenanceToggle').disabled = true;
+  try { const result = await request(`/equipment/${encodeURIComponent(id)}/maintenance`, {active:!current?.maintenance.active,note:$('maintenanceNote').value},'PUT'); notify(result.message + (result.ledError ? ` LEDs : ${result.ledError}` : ''),!!result.ledError); await refreshOperations(); }
+  catch(error) {notify(error.message,true);}
+  finally {$('maintenanceToggle').disabled = false;}
+};
+setInterval(refreshOperations,5000);
+
+$('apiKey').onclick = () => { const token = window.prompt('Clé API Racklight (vide pour effacer) :'); if(token !== null) { apiToken = token; tokenAsked = true; try { sessionStorage.setItem('racklight-api-token',token); } catch {} socket?.close(); init(); } };

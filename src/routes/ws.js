@@ -21,6 +21,7 @@ function setupWledWsProxy(server) {
   const onConfigChange = () => { latest = null; upstream?.terminate(); };
   events.on('change', onConfigChange);
   server.on('upgrade', (req, socket, head) => {
+    if (process.env.API_TOKEN && !(req.headers['sec-websocket-protocol'] || '').split(',').map(p => p.trim()).includes('racklight-auth.' + Buffer.from(process.env.API_TOKEN).toString('base64url'))) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); return socket.destroy(); }
     if (new URL(req.url, 'http://localhost').pathname !== '/api/wled-ws') return socket.destroy();
     wss.handleUpgrade(req, socket, head, client => {
       wss.emit('connection', client, req);
