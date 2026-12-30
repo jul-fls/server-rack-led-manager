@@ -41,9 +41,10 @@ async function mutateEquipment(req, res, operation) {
         const units = unitsOf(eq).map(u => u + req.body.delta);
         if (units.some(u => u < 1 || u > settings.RACK_UNITS_COUNT)) fail(400, 'L’équipement dépasse les limites de la baie.');
         const { normalizeSides } = require('../utils');
-        const sides = normalizeSides(eq.side);
+        if (req.body.side !== undefined && !['left', 'right', 'both'].includes(req.body.side)) fail(400, 'Côté invalide.');
+        const sides = normalizeSides(req.body.side ?? eq.side);
         if (next.equipments.some((other, i) => i !== index && normalizeSides(other.side).some(side => sides.includes(side)) && unitsOf(other).some(u => units.includes(u)))) fail(409, 'Cet emplacement est déjà occupé sur ce côté.');
-        equipment = { ...eq, rack_units: units };
+        equipment = { ...eq, rack_units: units, ...(req.body.side !== undefined ? { side: req.body.side } : {}) };
         next.equipments[index] = equipment;
       }
       else if (operation === 'delete') next.equipments.splice(index, 1);

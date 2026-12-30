@@ -137,3 +137,5 @@ GET `/api/config` : téléchargement de la configuration active. POST `/api/conf
 GET `/api/status` : géométrie et équipements. GET `/api/wled` : état réel et animation active. GET `/api/health` : service vivant et révision déployée. WS `/api/wled-ws` : aperçu et état en lecture seule. Les erreurs sont retournées en JSON avec un statut HTTP non 2xx.
 
 Les équipements peuvent être déplacés verticalement par glisser-déposer, en conservant leurs unités relatives, leur hauteur et leur côté. Sur mobile, utilisez la poignée ⠿ pour garder le défilement tactile ailleurs. Alt + flèche haut/bas déplace de 1U au clavier ; Échap annule un glissement. La nouvelle position est enregistrée automatiquement. Les limites, les collisions sur un même côté et les modifications concurrentes sont vérifiées avant sauvegarde.
+
+Un déplacement horizontal choisit le côté : gauche, droite, ou les deux dans la zone centrale. L’aperçu indique le côté cible, enregistré avec la nouvelle position. Un geste vertical conserve le côté actuel ; les collisions sont vérifiées sur les côtés de destination.

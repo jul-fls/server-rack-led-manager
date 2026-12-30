@@ -336,32 +336,34 @@ $('deleteEquipment').onclick = async () => {
 $('equipmentForm').addEventListener('input', () => { confirmingDelete = false; $('deleteEquipment').textContent = 'Supprimer'; });
 
 let rackDrag = null, movingEquipment = false, suppressEquipmentClickUntil = 0;
-function moveError(eq, delta) {
+function equipmentSide(eq) { return eq.sides.length === 2 ? 'both' : eq.sides[0]; }
+function moveError(eq, delta, side = equipmentSide(eq)) {
+  const sides = side === 'both' ? ['left', 'right'] : [side];
   const units = normalizeUnits(eq).map(u => u + delta);
   if (units.some(u => u < 1 || u > config.rackUnitsCount)) return 'Hors des limites de la baie.';
-  if (config.equipments.some(other => other.id !== eq.id && other.sides.some(side => eq.sides.includes(side)) && normalizeUnits(other).some(u => units.includes(u)))) return 'Emplacement déjà occupé sur ce côté.';
+  if (config.equipments.some(other => other.id !== eq.id && other.sides.some(side => sides.includes(side)) && normalizeUnits(other).some(u => units.includes(u)))) return 'Emplacement déjà occupé sur ce côté.';
   return '';
 }
-async function moveEquipment(eq, delta, revision) {
-  if (!delta || movingEquipment) return;
-  const error = moveError(eq, delta);
+async function moveEquipment(eq, delta, revision, side = equipmentSide(eq)) {
+  if ((!delta && side === equipmentSide(eq)) || movingEquipment) return;
+  const error = moveError(eq, delta, side);
   if (error) return notify(error, true);
   movingEquipment = true; closeEquipmentActions();
   $('dragStatus').textContent = 'Enregistrement de la position…';
   try {
-    await request(`/equipment/${encodeURIComponent(eq.id)}/move`, { delta, revision });
+    await request(`/equipment/${encodeURIComponent(eq.id)}/move`, { delta, revision, side });
     await init(); notify(`${eq.name || eq.id} déplacé et enregistré.`);
   } catch (error) { notify(error.message, true); await init(); }
   finally { movingEquipment = false; $('dragStatus').textContent = ''; }
 }
 function startRackDrag(event, eq, block, body) {
   if (movingEquipment || rackDrag || event.button !== 0 || (event.pointerType === 'touch' && !event.target.closest('.equipment-drag-handle'))) return;
-  const d = rackDrag = { eq, block, body, pointer: event.pointerId, startY: event.clientY, y: event.clientY, startBodyTop: body.getBoundingClientRect().top, rowHeight: body.querySelector('.rack-row').getBoundingClientRect().height, revision: config.configRevision, delta: 0, active: false, ghosts: [], frame: null };
+  const d = rackDrag = { eq, block, body, pointer: event.pointerId, startX: event.clientX, x: event.clientX, startY: event.clientY, y: event.clientY, side: equipmentSide(eq), startBodyTop: body.getBoundingClientRect().top, rowHeight: body.querySelector('.rack-row').getBoundingClientRect().height, revision: config.configRevision, delta: 0, active: false, ghosts: [], frame: null };
   block.setPointerCapture(event.pointerId);
   function update(e) {
     if (e.pointerId !== d.pointer) return;
-    d.y = e.clientY;
-    if (!d.active && Math.abs(d.y - d.startY) >= 7) {
+    d.y = e.clientY; d.x = e.clientX;
+    if (!d.active && Math.hypot(d.y - d.startY, d.x - d.startX) >= 7) {
       d.active = true; closeEquipmentActions(); document.body.classList.add('rack-dragging');
       for (const original of body.querySelectorAll('.rack-equipment')) if (original.dataset.equipment === eq.id) {
         const ghost = original.cloneNode(true); ghost.classList.add('equipment-drop-preview'); ghost.tabIndex = -1; ghost.setAttribute('aria-hidden', 'true');
@@ -370,25 +372,34 @@ function startRackDrag(event, eq, block, body) {
       tick();
     }
   }
+  function targetSide(x) {
+    // Keep the side for vertical gestures, especially when grabbing the edge handle.
+    if (Math.abs(x - d.startX) < 12) return equipmentSide(eq);
+    const rect = body.querySelector('.rack-equipment-layer').getBoundingClientRect();
+    const relative = (x - rect.left) / rect.width;
+    return relative < .35 ? 'left' : relative > .65 ? 'right' : 'both';
+  }
   function tick() {
     if (rackDrag !== d || !d.active) return;
     if (d.y < 60) window.scrollBy(0, -12); else if (d.y > innerHeight - 60) window.scrollBy(0, 12);
     d.delta = Math.round((d.startY - d.y + body.getBoundingClientRect().top - d.startBodyTop) / d.rowHeight);
-    d.error = moveError(eq, d.delta);
+    d.side = targetSide(d.x);
+    d.error = moveError(eq, d.delta, d.side);
     for (const ghost of d.ghosts) {
       const min = Number(ghost.dataset.minU) + d.delta, max = Number(ghost.dataset.maxU) + d.delta;
       ghost.style.display = min < 1 || max > config.rackUnitsCount ? 'none' : '';
+      ghost.style.gridColumn = d.side === 'both' ? '1 / span 2' : d.side === 'right' ? '2' : '1';
       ghost.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${max - min + 1}`;
       ghost.classList.toggle('invalid', !!d.error);
     }
     const units = normalizeUnits(eq).map(u => u + d.delta);
-    $('dragStatus').textContent = d.error || `${eq.name || eq.id} → U${Math.min(...units)}–U${Math.max(...units)} · Relâchez pour enregistrer`;
+    $('dragStatus').textContent = d.error || `${eq.name || eq.id} → U${Math.min(...units)}–U${Math.max(...units)} · ${d.side === 'both' ? 'Deux côtés' : d.side === 'left' ? 'Gauche' : 'Droite'} · Relâchez pour enregistrer`;
     d.frame = requestAnimationFrame(tick);
   }
   function finish(e) {
     if (e && e.pointerId !== undefined && e.pointerId !== d.pointer) return;
     const save = e?.type === 'pointerup' && d.active;
-    if (save) { d.delta = Math.round((d.startY - e.clientY + body.getBoundingClientRect().top - d.startBodyTop) / d.rowHeight); d.error = moveError(eq, d.delta); }
+    if (save) { d.delta = Math.round((d.startY - e.clientY + body.getBoundingClientRect().top - d.startBodyTop) / d.rowHeight); d.side = targetSide(e.clientX); d.error = moveError(eq, d.delta, d.side); }
     if (d.active) suppressEquipmentClickUntil = Date.now() + 400;
     cancelAnimationFrame(d.frame); rackDrag = null;
     block.removeEventListener('pointermove', update); block.removeEventListener('pointerup', finish); block.removeEventListener('pointercancel', finish);
@@ -396,7 +407,7 @@ function startRackDrag(event, eq, block, body) {
     if (block.hasPointerCapture(d.pointer)) block.releasePointerCapture(d.pointer);
     d.ghosts.forEach(ghost => ghost.remove()); body.querySelectorAll('.equipment-drag-source').forEach(node => node.classList.remove('equipment-drag-source'));
     document.body.classList.remove('rack-dragging'); $('dragStatus').textContent = '';
-    if (save && d.error) notify(d.error, true); else if (save) moveEquipment(eq, d.delta, d.revision);
+    if (save && d.error) notify(d.error, true); else if (save) moveEquipment(eq, d.delta, d.revision, d.side);
   }
   function escape(e) { if (e.key === 'Escape') { e.preventDefault(); finish(); } }
   block.addEventListener('pointermove', update); block.addEventListener('pointerup', finish); block.addEventListener('pointercancel', finish);

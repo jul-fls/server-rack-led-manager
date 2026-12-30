@@ -269,3 +269,23 @@ test('moving equipment preserves height and side, persists and rejects collision
     assert.equal(posts.length, 0);
   } finally { restoreConfig(original); }
 });
+test('horizontal drops persist the chosen side without changing height and check destination-side collisions', async () => {
+  const original = await exportedConfig();
+  const move = (side, delta = 0) => post('/equipment/equip6/move', { delta, side, revision: require('../src/config').revision });
+  try {
+    assert.equal((await move('right')).status, 200);
+    let eq = (await exportedConfig()).equipments.find(e => e.id === 'equip6');
+    assert.equal(eq.side, 'right'); assert.deepEqual(eq.rack_units, [35,36]);
+    await post('/equipment', { equipment: { id: 'left-blocker', name: 'Left', side: 'left', rack_units: [35,36] } });
+    const before = fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8');
+    assert.equal((await move('left')).status, 409);
+    assert.equal((await move('both')).status, 409);
+    assert.equal((await move('invalid')).status, 400);
+    assert.equal(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8'), before);
+    assert.equal((await move('both', -2)).status, 200);
+    eq = (await exportedConfig()).equipments.find(e => e.id === 'equip6');
+    assert.equal(eq.side, 'both'); assert.deepEqual(eq.rack_units, [33,34]);
+    assert.equal(JSON.parse(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8')).equipments.find(e => e.id === 'equip6').side, 'both');
+    assert.equal(posts.length, 0);
+  } finally { restoreConfig(original); }
+});
