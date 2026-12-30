@@ -34,7 +34,19 @@ async function mutateEquipment(req, res, operation) {
       const next = structuredClone(settings.config);
       const index = next.equipments.findIndex(e => e.id === req.params.id);
       if (operation !== 'create' && index < 0) fail(404, 'Équipement inconnu.');
-      if (operation === 'delete') next.equipments.splice(index, 1);
+      if (operation === 'move') {
+        if (!Number.isInteger(req.body?.delta) || !Number.isInteger(req.body?.revision)) fail(400, 'Déplacement ou révision invalide.');
+        const eq = next.equipments[index];
+        const unitsOf = e => e.rack_units.map(u => u + (e.rack_units.includes(0) ? 1 : 0));
+        const units = unitsOf(eq).map(u => u + req.body.delta);
+        if (units.some(u => u < 1 || u > settings.RACK_UNITS_COUNT)) fail(400, 'L’équipement dépasse les limites de la baie.');
+        const { normalizeSides } = require('../utils');
+        const sides = normalizeSides(eq.side);
+        if (next.equipments.some((other, i) => i !== index && normalizeSides(other.side).some(side => sides.includes(side)) && unitsOf(other).some(u => units.includes(u)))) fail(409, 'Cet emplacement est déjà occupé sur ce côté.');
+        equipment = { ...eq, rack_units: units };
+        next.equipments[index] = equipment;
+      }
+      else if (operation === 'delete') next.equipments.splice(index, 1);
       else {
         const input = req.body?.equipment;
         if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Équipement invalide.');
@@ -54,6 +66,7 @@ async function mutateEquipment(req, res, operation) {
     res.status(error.status || 500).json({ error: error.status ? error.message : 'Impossible d’enregistrer la configuration.' });
   }
 }
+router.post('/equipment/:id/move', (req, res) => mutateEquipment(req, res, 'move'));
 router.post('/equipment', (req, res) => mutateEquipment(req, res, 'create'));
 router.put('/equipment/:id', (req, res) => mutateEquipment(req, res, 'update'));
 router.delete('/equipment/:id', (req, res) => mutateEquipment(req, res, 'delete'));

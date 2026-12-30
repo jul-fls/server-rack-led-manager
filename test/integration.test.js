@@ -247,3 +247,25 @@ test('equipment CRUD persists edits without replacing other rack settings and re
     assert.equal(posts.length, 0);
   } finally { restoreConfig(original); }
 });
+test('moving equipment preserves height and side, persists and rejects collisions, bounds and stale revisions', async () => {
+  const original = await exportedConfig();
+  try {
+    const revision = require('../src/config').revision;
+    assert.equal((await post('/equipment/equip6/move', { delta: -5, revision })).status, 200);
+    const moved = (await exportedConfig()).equipments.find(e => e.id === 'equip6');
+    assert.deepEqual(moved.rack_units, [30,31]); assert.equal(moved.side, 'left');
+    assert.deepEqual(JSON.parse(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8')).equipments.find(e => e.id === 'equip6'), moved);
+    assert.equal((await post('/equipment/equip6/move', { delta: 1, revision })).status, 409);
+    const current = require('../src/config').revision;
+    assert.equal((await post('/equipment/equip6/move', { delta: 99, revision: current })).status, 400);
+    assert.equal((await post('/equipment/equip6/move', { delta: 0.5, revision: current })).status, 400);
+    assert.equal((await post('/equipment/equip6/move', { delta: 1 })).status, 400);
+    await post('/equipment', { equipment: { id: 'right-only', name: 'Right', rack_units: [28,29], side: 'right' } });
+    assert.equal((await post('/equipment/equip6/move', { delta: -2, revision: require('../src/config').revision })).status, 200);
+    await post('/equipment', { equipment: { id: 'left-only', name: 'Left', rack_units: [26,27], side: 'left' } });
+    const before = fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8');
+    assert.equal((await post('/equipment/equip6/move', { delta: -2, revision: require('../src/config').revision })).status, 409);
+    assert.equal(fs.readFileSync(process.env.LED_CONFIG_PATH, 'utf8'), before);
+    assert.equal(posts.length, 0);
+  } finally { restoreConfig(original); }
+});

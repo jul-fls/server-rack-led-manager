@@ -40,7 +40,7 @@ function setDevice(data) {
 async function sync() {
   try {
     const data = await request('/wled');
-    if (config && data.configRevision !== config.configRevision) { config = await request('/status'); renderRack(); pixels = null; paint(); }
+    if (!rackDrag && !movingEquipment && config && data.configRevision !== config.configRevision) { config = await request('/status'); renderRack(); pixels = null; paint(); }
     setDevice(data);
   }
   catch (e) { online(false, 'WLED indisponible'); pixels = null; paint(); }
@@ -100,7 +100,13 @@ function renderRack() {
       block.setAttribute('aria-controls', 'equipmentActions');
       block.setAttribute('aria-expanded', 'false');
       block.dataset.search = `${eq.name || eq.id} ${eq.id}`.toLocaleLowerCase();
-      block.addEventListener('click', () => openEquipmentActions(eq, block));
+      block.addEventListener('click', event => { if (Date.now() < suppressEquipmentClickUntil) { event.preventDefault(); return; } openEquipmentActions(eq, block); });
+      const grip = el('span', 'equipment-drag-handle', '⠿');
+      grip.title = 'Glisser pour déplacer'; grip.setAttribute('aria-hidden', 'true'); block.append(grip);
+      block.addEventListener('pointerdown', event => startRackDrag(event, eq, block, body));
+      block.addEventListener('keydown', event => {
+        if (event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); moveEquipment(eq, event.key === 'ArrowUp' ? 1 : -1, config.configRevision); }
+      });
       block.dataset.equipment = eq.id;
       block.dataset.minU = min; block.dataset.maxU = max;
       block.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${height}`;
@@ -328,3 +334,71 @@ $('deleteEquipment').onclick = async () => {
   finally { $('deleteEquipment').disabled = false; $('saveEquipment').disabled = false; }
 };
 $('equipmentForm').addEventListener('input', () => { confirmingDelete = false; $('deleteEquipment').textContent = 'Supprimer'; });
+
+let rackDrag = null, movingEquipment = false, suppressEquipmentClickUntil = 0;
+function moveError(eq, delta) {
+  const units = normalizeUnits(eq).map(u => u + delta);
+  if (units.some(u => u < 1 || u > config.rackUnitsCount)) return 'Hors des limites de la baie.';
+  if (config.equipments.some(other => other.id !== eq.id && other.sides.some(side => eq.sides.includes(side)) && normalizeUnits(other).some(u => units.includes(u)))) return 'Emplacement déjà occupé sur ce côté.';
+  return '';
+}
+async function moveEquipment(eq, delta, revision) {
+  if (!delta || movingEquipment) return;
+  const error = moveError(eq, delta);
+  if (error) return notify(error, true);
+  movingEquipment = true; closeEquipmentActions();
+  $('dragStatus').textContent = 'Enregistrement de la position…';
+  try {
+    await request(`/equipment/${encodeURIComponent(eq.id)}/move`, { delta, revision });
+    await init(); notify(`${eq.name || eq.id} déplacé et enregistré.`);
+  } catch (error) { notify(error.message, true); await init(); }
+  finally { movingEquipment = false; $('dragStatus').textContent = ''; }
+}
+function startRackDrag(event, eq, block, body) {
+  if (movingEquipment || rackDrag || event.button !== 0 || (event.pointerType === 'touch' && !event.target.closest('.equipment-drag-handle'))) return;
+  const d = rackDrag = { eq, block, body, pointer: event.pointerId, startY: event.clientY, y: event.clientY, startBodyTop: body.getBoundingClientRect().top, rowHeight: body.querySelector('.rack-row').getBoundingClientRect().height, revision: config.configRevision, delta: 0, active: false, ghosts: [], frame: null };
+  block.setPointerCapture(event.pointerId);
+  function update(e) {
+    if (e.pointerId !== d.pointer) return;
+    d.y = e.clientY;
+    if (!d.active && Math.abs(d.y - d.startY) >= 7) {
+      d.active = true; closeEquipmentActions(); document.body.classList.add('rack-dragging');
+      for (const original of body.querySelectorAll('.rack-equipment')) if (original.dataset.equipment === eq.id) {
+        const ghost = original.cloneNode(true); ghost.classList.add('equipment-drop-preview'); ghost.tabIndex = -1; ghost.setAttribute('aria-hidden', 'true');
+        original.classList.add('equipment-drag-source'); original.parentElement.append(ghost); d.ghosts.push(ghost);
+      }
+      tick();
+    }
+  }
+  function tick() {
+    if (rackDrag !== d || !d.active) return;
+    if (d.y < 60) window.scrollBy(0, -12); else if (d.y > innerHeight - 60) window.scrollBy(0, 12);
+    d.delta = Math.round((d.startY - d.y + body.getBoundingClientRect().top - d.startBodyTop) / d.rowHeight);
+    d.error = moveError(eq, d.delta);
+    for (const ghost of d.ghosts) {
+      const min = Number(ghost.dataset.minU) + d.delta, max = Number(ghost.dataset.maxU) + d.delta;
+      ghost.style.display = min < 1 || max > config.rackUnitsCount ? 'none' : '';
+      ghost.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${max - min + 1}`;
+      ghost.classList.toggle('invalid', !!d.error);
+    }
+    const units = normalizeUnits(eq).map(u => u + d.delta);
+    $('dragStatus').textContent = d.error || `${eq.name || eq.id} → U${Math.min(...units)}–U${Math.max(...units)} · Relâchez pour enregistrer`;
+    d.frame = requestAnimationFrame(tick);
+  }
+  function finish(e) {
+    if (e && e.pointerId !== undefined && e.pointerId !== d.pointer) return;
+    const save = e?.type === 'pointerup' && d.active;
+    if (save) { d.delta = Math.round((d.startY - e.clientY + body.getBoundingClientRect().top - d.startBodyTop) / d.rowHeight); d.error = moveError(eq, d.delta); }
+    if (d.active) suppressEquipmentClickUntil = Date.now() + 400;
+    cancelAnimationFrame(d.frame); rackDrag = null;
+    block.removeEventListener('pointermove', update); block.removeEventListener('pointerup', finish); block.removeEventListener('pointercancel', finish);
+    window.removeEventListener('keydown', escape); window.removeEventListener('blur', finish);
+    if (block.hasPointerCapture(d.pointer)) block.releasePointerCapture(d.pointer);
+    d.ghosts.forEach(ghost => ghost.remove()); body.querySelectorAll('.equipment-drag-source').forEach(node => node.classList.remove('equipment-drag-source'));
+    document.body.classList.remove('rack-dragging'); $('dragStatus').textContent = '';
+    if (save && d.error) notify(d.error, true); else if (save) moveEquipment(eq, d.delta, d.revision);
+  }
+  function escape(e) { if (e.key === 'Escape') { e.preventDefault(); finish(); } }
+  block.addEventListener('pointermove', update); block.addEventListener('pointerup', finish); block.addEventListener('pointercancel', finish);
+  window.addEventListener('keydown', escape); window.addEventListener('blur', finish);
+}
