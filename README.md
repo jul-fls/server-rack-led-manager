@@ -1,5 +1,7 @@
 # Racklight · Server Rack LED Manager
 
+Cliquez sur le bloc d’un équipement dans la baie pour choisir sa couleur et utiliser **Éclairer** ou **Repérer**. La recherche met en évidence les appareils correspondants directement dans la baie ; les graduations U gardent la sélection manuelle et Maj + clic.
+
 Tableau de bord local pour une baie équipée d’un ruban WLED : sélection des unités sur la baie, plages U, recherche d’équipements, couleurs favorites, repérage et calibration. Interface française responsive, sans CDN, police distante ni service cloud.
 
 ## Démarrer en local

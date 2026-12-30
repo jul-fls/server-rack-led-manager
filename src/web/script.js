@@ -40,7 +40,7 @@ function setDevice(data) {
 async function sync() {
   try {
     const data = await request('/wled');
-    if (config && data.configRevision !== config.configRevision) { config = await request('/status'); renderRack(); renderEquipment(); pixels = null; paint(); }
+    if (config && data.configRevision !== config.configRevision) { config = await request('/status'); renderRack(); pixels = null; paint(); }
     setDevice(data);
   }
   catch (e) { online(false, 'WLED indisponible'); pixels = null; paint(); }
@@ -63,6 +63,7 @@ function highlight() {
 function el(tag, className, text) { const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = text; return element; }
 function led(side, index) { const node = el('span', 'led'); node.dataset.side = side; node.dataset.index = index; return node; }
 function renderRack() {
+  closeEquipmentActions();
   const rack = $('rack'); rack.replaceChildren();
   function horizontal(side) { const bar = el('div', `horizontal-leds ${side}`); for (let i = 0; i < config.config[side]; i++) bar.append(led(side, i)); return bar; }
   rack.append(horizontal('top'));
@@ -93,7 +94,13 @@ function renderRack() {
     }
     for (const { min, max } of runs) {
       const height = max - min + 1;
-      const block = el('div', 'rack-equipment');
+      const block = el('button', 'rack-equipment');
+      block.type = 'button';
+      block.setAttribute('aria-haspopup', 'dialog');
+      block.setAttribute('aria-controls', 'equipmentActions');
+      block.setAttribute('aria-expanded', 'false');
+      block.dataset.search = `${eq.name || eq.id} ${eq.id}`.toLocaleLowerCase();
+      block.addEventListener('click', () => openEquipmentActions(eq, block));
       block.dataset.equipment = eq.id;
       block.dataset.minU = min; block.dataset.maxU = max;
       block.style.gridRow = `${config.rackUnitsCount - max + 1} / span ${height}`;
@@ -107,24 +114,67 @@ function renderRack() {
   }
   body.append(equipmentLayer);
   rack.append(body);
-  rack.append(horizontal('bottom')); highlight();
+  rack.append(horizontal('bottom')); highlight(); filterRackEquipment();
   $('rackSize').textContent = `${config.rackUnitsCount}U`;
   $('pixelCount').textContent = `${Object.values(config.config).reduce((a,b) => a+b,0)} LEDs`;
   $('mapping').textContent = Object.keys(config.config).map(s => `${s}: ${config.config[s]} LEDs · départ ${config.sideStart[s]} · inversé ${config.reverse[s]} · décalage U ${config.calibrationOffset[s]}`).join('\n');
 }
-function renderEquipment() {
-  const query = $('search').value.toLocaleLowerCase(); $('equipments').replaceChildren();
-  const list = config.equipments.filter(eq => `${eq.name} ${eq.id}`.toLocaleLowerCase().includes(query));
-  $('equipmentCount').textContent = config.equipments.length;
-  for (const eq of list) {
-    const card = el('div', 'equipment-card'), content = el('div');
-    content.append(el('strong', '', eq.name || eq.id), el('small', '', `U ${normalizeUnits(eq).join(', ')} · ${eq.sides.map(s => s === 'left' ? 'gauche' : 'droite').join(' + ')}`));
-    card.append(content);
-    for (const [label, suffix] of [['Éclairer', ''], ['Repérer', '/blink']]) { const button = el('button', '', label); button.addEventListener('click', () => run(button, `/equipment/${encodeURIComponent(eq.id)}${suffix}`, options())); card.append(button); }
-    $('equipments').append(card);
-  }
-  if (!list.length) $('equipments').append(el('p', 'muted', 'Aucun équipement trouvé.'));
+let activeEquipment = null;
+let activeEquipmentBlock = null;
+function closeEquipmentActions() {
+  const popover = $('equipmentActions');
+  if (popover.matches(':popover-open')) popover.hidePopover();
+  if (activeEquipmentBlock) activeEquipmentBlock.setAttribute('aria-expanded', 'false');
+  document.querySelectorAll('.rack-equipment.is-active').forEach(block => block.classList.remove('is-active'));
+  activeEquipment = null; activeEquipmentBlock = null;
 }
+function positionEquipmentActions() {
+  const popover = $('equipmentActions');
+  if (!activeEquipmentBlock || !popover.matches(':popover-open')) return;
+  const rect = activeEquipmentBlock.getBoundingClientRect();
+  const width = popover.offsetWidth, height = popover.offsetHeight;
+  const left = Math.max(16, Math.min(innerWidth - width - 16, rect.left + (rect.width - width) / 2));
+  const below = rect.bottom + 8;
+  const top = Math.max(16, Math.min(innerHeight - height - 16, below + height + 16 <= innerHeight ? below : rect.top - height - 8));
+  popover.style.left = `${left}px`; popover.style.top = `${top}px`;
+}
+function openEquipmentActions(eq, block) {
+  closeEquipmentActions();
+  activeEquipment = eq; activeEquipmentBlock = block;
+  const units = [...new Set(normalizeUnits(eq))].sort((a, b) => a - b);
+  $('equipmentActionName').textContent = eq.name || eq.id;
+  $('equipmentActionUnits').textContent = `U ${units.join(', ')} · ${eq.sides.map(s => s === 'left' ? 'gauche' : 'droite').join(' + ')}`;
+  $('equipmentActionColor').value = $('color').value;
+  $('equipmentActionHex').textContent = $('color').value.toUpperCase();
+  $('equipmentActionHint').textContent = `Repérage : ${$('times').value} fois · ${$('interval').value} ms. Réglable dans « Personnaliser le repérage ».`;
+  $('equipmentLight').setAttribute('aria-label', `Éclairer ${eq.name || eq.id}`);
+  $('equipmentIdentify').setAttribute('aria-label', `Repérer ${eq.name || eq.id}`);
+  document.querySelectorAll('.rack-equipment').forEach(candidate => candidate.classList.toggle('is-active', candidate.dataset.equipment === eq.id));
+  block.setAttribute('aria-expanded', 'true');
+  $('equipmentActions').showPopover();
+  positionEquipmentActions();
+}
+function filterRackEquipment() {
+  const query = $('search').value.trim().toLocaleLowerCase();
+  const matches = new Set();
+  document.querySelectorAll('.rack-equipment').forEach(block => {
+    const match = block.dataset.search.includes(query);
+    block.classList.toggle('filtered', !match); block.disabled = !match;
+    if (match) matches.add(block.dataset.equipment);
+  });
+  $('equipmentCount').textContent = query ? `${matches.size} / ${config.equipments.length}` : `${config.equipments.length} équipement(s)`;
+  $('equipmentEmpty').hidden = !query || matches.size > 0;
+  if (activeEquipmentBlock?.disabled) closeEquipmentActions();
+}
+$('equipmentActions').addEventListener('toggle', event => { if (event.newState === 'closed') {
+  // A queued close event may follow an immediate close/reopen on another block.
+  if (!$('equipmentActions').matches(':popover-open')) closeEquipmentActions();
+} });
+window.addEventListener('resize', positionEquipmentActions, { passive: true });
+window.addEventListener('scroll', positionEquipmentActions, { passive: true });
+$('equipmentActionColor').oninput = () => { $('color').value = $('equipmentActionColor').value; updateColor(); };
+$('equipmentLight').onclick = () => { if (activeEquipment) run($('equipmentLight'), `/equipment/${encodeURIComponent(activeEquipment.id)}`, options()); };
+$('equipmentIdentify').onclick = () => { if (activeEquipment) run($('equipmentIdentify'), `/equipment/${encodeURIComponent(activeEquipment.id)}/blink`, options()); };
 function options() { remember(); return { color: $('color').value, times: Number($('times').value), interval: Number($('interval').value) }; }
 function target(button, blink) {
   const units = $('units').value.trim();
@@ -164,7 +214,7 @@ function connect() {
   socket.onerror = () => socket.close();
 }
 $('apply').onclick = () => target($('apply'), false); $('blink').onclick = () => target($('blink'), true);
-$('units').oninput = () => { const anchor = Number($('units').value.split('-')[0]); if (Number.isInteger(anchor)) selected = anchor; highlight(); }; $('search').oninput = renderEquipment;
+$('units').oninput = () => { const anchor = Number($('units').value.split('-')[0]); if (Number.isInteger(anchor)) selected = anchor; highlight(); }; $('search').oninput = filterRackEquipment;
 $('power').onclick = () => run($('power'), '/wled/control', { on: !device?.on });
 $('brightness').oninput = () => $('brightnessValue').value = `${Math.round($('brightness').value / 255 * 100)} %`;
 $('brightness').onchange = () => run($('brightness'), '/wled/control', { brightness: Number($('brightness').value) });
@@ -177,14 +227,14 @@ for (const color of ['#00ddaa', '#b9f880', '#7ac9ff', '#bd9fff', '#ffb86b', '#ff
   const button = el('button', 'swatch'); button.style.background = color; button.setAttribute('aria-label', `Couleur ${color}`);
   button.onclick = () => { $('color').value = color; updateColor(); }; $('swatches').append(button);
 }
-function updateColor() { $('hex').textContent = $('color').value.toUpperCase(); document.querySelectorAll('.swatch').forEach(b => b.classList.toggle('active', b.getAttribute('aria-label') === `Couleur ${$('color').value}`)); remember(); }
+function updateColor() { $('equipmentActionColor').value = $('color').value; $('equipmentActionHex').textContent = $('color').value.toUpperCase(); $('hex').textContent = $('color').value.toUpperCase(); document.querySelectorAll('.swatch').forEach(b => b.classList.toggle('active', b.getAttribute('aria-label') === `Couleur ${$('color').value}`)); remember(); }
 $('color').oninput = updateColor; updateColor();
 async function init() {
   $('refresh').disabled = true;
   try {
     config = await request('/status');
     if (Number($('units').value.split('-').pop()) > config.rackUnitsCount) { selected = config.rackUnitsCount; $('units').value = String(selected); }
-    renderRack(); renderEquipment(); await sync(); connect();
+    renderRack(); await sync(); connect();
   }
   catch (e) { online(false, 'Serveur indisponible'); notify(e.message, true); }
   finally { $('refresh').disabled = false; }
