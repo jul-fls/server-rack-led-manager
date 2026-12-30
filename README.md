@@ -104,6 +104,8 @@ Workflow : [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml).
 
 Autoriser GitHub Actions à publier des packages. Le runner doit joindre Portainer et, pour la vérification, l’URL de santé ; si ces services sont uniquement sur le LAN, utiliser un runner adapté ou un accès réseau prévu à cet effet. Les webhooks de stack nécessitent une édition/version de Portainer proposant cette fonctionnalité.
 
+Si le webhook répond `403` avec `error code: 1010` derrière Cloudflare, Browser Integrity Check peut rejeter le client HTTP par défaut. Le workflow envoie un `User-Agent` explicite `Racklight-GitHub-Actions/1.0`. En cas d’échec, il affiche le Ray ID Cloudflare et une classification de la réponse sans afficher l’URL secrète ni le corps brut. Voir [Browser Integrity Check](https://developers.cloudflare.com/waf/tools/browser-integrity-check/).
+
 Un tag `v*` publie une image sans déploiement automatique. Un lancement manuel sur `master` / `main` rejoue la chaîne. Pour revenir en arrière, définir `IMAGE_TAG=sha-<ancien commit>` dans la stack et redéployer. Le webhook peut accepter des variables de stack selon la [documentation Portainer](https://docs.portainer.io/user/docker/stacks/webhooks).
 
 Les modifications de code et le workflow ne sont appliqués au dépôt distant qu’après commit/push. Aucun secret ni déploiement réel n’est inclus dans le dépôt.

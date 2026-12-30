@@ -123,7 +123,7 @@ jobs:
           # No verbose curl output: the webhook URL is a credential.
           # Portainer substitutes the IMAGE_TAG stack variable with this immutable tag.
           python3 - <<'PY'
-          import os, sys, urllib.parse, urllib.request, urllib.error
+          import os, re, sys, urllib.parse, urllib.request, urllib.error
           url = urllib.parse.urlsplit(os.environ['PORTAINER_WEBHOOK_URL'])
           if url.scheme not in ('http', 'https') or not url.netloc:
               sys.exit('PORTAINER_WEBHOOK_URL must be an HTTP(S) URL')
@@ -133,12 +133,33 @@ jobs:
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, *args, **kwargs):
                   return None
+          headers = {'User-Agent': 'Racklight-GitHub-Actions/1.0', 'Accept': 'application/json'}
           try:
-              with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(target, data=b'', method='POST'), timeout=60) as response:
+              with urllib.request.build_opener(NoRedirect).open(urllib.request.Request(target, data=b'', headers=headers, method='POST'), timeout=60) as response:
                   if not 200 <= response.status < 300:
                       sys.exit('Portainer returned an unsuccessful status')
           except urllib.error.HTTPError as error:
-              sys.exit(f'Portainer HTTP status: {error.code}')
+              # Classify the response without printing its body, URLs or credentials.
+              print(f'Webhook HTTP status: {error.code}', file=sys.stderr)
+              ray = error.headers.get('cf-ray', '')
+              if re.fullmatch(r'[a-zA-Z0-9-]{1,100}', ray):
+                  print(f'Cloudflare Ray ID: {ray}', file=sys.stderr)
+              content_type = error.headers.get('Content-Type', '').lower()
+              print('Response format: ' + ('JSON' if 'json' in content_type else 'HTML' if 'html' in content_type else 'other'), file=sys.stderr)
+              body = error.read(16384).decode('utf-8', errors='replace').lower()
+              if 'origin invalid' in body:
+                  print('Portainer reports an invalid origin. Check reverse-proxy headers and trusted origins.', file=sys.stderr)
+              elif re.search(r'error code:\s*1010\b', body):
+                  print('Cloudflare error 1010: HTTP client signature rejected by Browser Integrity Check. Verify the descriptive User-Agent and the Cloudflare configuration for this webhook.', file=sys.stderr)
+              elif error.headers.get('cf-mitigated', '').lower() == 'challenge':
+                  print('Cloudflare issued a browser challenge. Check Security Events for the Ray ID.', file=sys.stderr)
+              elif error.headers.get('cf-error-type') or ('cloudflare' in body and ('html' in content_type or '<html' in body)):
+                  print('Cloudflare error page detected. Check Security Events / Access logs for this request.', file=sys.stderr)
+              elif ray:
+                  print('Response passed through Cloudflare; this alone does not identify who denied access. Check Cloudflare events and Portainer logs.', file=sys.stderr)
+              else:
+                  print('No Cloudflare signature identified. Check Portainer and reverse-proxy access logs.', file=sys.stderr)
+              sys.exit(1)
           except Exception:
               sys.exit('Portainer webhook failed (connection, TLS or timeout)')
           print('Portainer accepted the deployment request.')
